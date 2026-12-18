@@ -1,0 +1,41 @@
+{
+  "source": "Kaggle Food Demand Forecasting, kannanaikkal",
+  "train_weeks": "1–135",
+  "validation_weeks": "136–145",
+  "final_model_train_weeks": "1–145",
+  "validation_rows": 32821,
+  "full_training_rows": 456548,
+  "methods": [
+    {
+      "name": "과거 주문량 중앙값 (기준선)",
+      "train_rows": 423727,
+      "MAE": 80.11,
+      "RMSE": 140.59,
+      "WAPE": 35.24
+    },
+    {
+      "name": "Ridge 회귀",
+      "train_rows": 423727,
+      "MAE": 93.75,
+      "RMSE": 164.88,
+      "WAPE": 41.25
+    },
+    {
+      "name": "Random Forest 회귀 (13만 건 표본)",
+      "train_rows": 130000,
+      "MAE": 73.6,
+      "RMSE": 127.66,
+      "WAPE": 32.38
+    },
+    {
+      "name": "LightGBM 회귀",
+      "train_rows": 423727,
+      "MAE": 69.4,
+      "RMSE": 121.89,
+      "WAPE": 30.53
+    }
+  ],
+  "deployed_model": "LightGBM 회귀",
+  "caveat": "검증 기간은 136~145주. 향후 146~155주는 정답 없는 별도 예측 기간입니다.",
+  "training_seconds": 43.5
+}
