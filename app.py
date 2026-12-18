@@ -1,4 +1,4 @@
-"""메뉴인사이트 | Kaggle 체험 + 내 가게 판매 데이터 기반 예측.
+"""메뉴인사이트 | Kaggle 체험 + 매장 판매 데이터 기반 예측.
 
 Run: streamlit run app.py
 The bundled dataset and trained model let the app run without Kaggle login.
@@ -22,37 +22,91 @@ from forecast_core import DATA_DIR, MODEL_DIR, load_joined, make_features, predi
 
 APP_TITLE = "메뉴인사이트"  # 제목을 바꾸고 싶으면 여기만 수정
 APP_SUBTITLE = "메뉴별 판매량 분석과 다음 주 준비 수량 추천"
-PRIMARY = "#7855B5"
-DEEP = "#372454"
-LAVENDER = "#ECE2FF"
-PALETTE = ["#7855B5", "#AF90E6", "#D0BDF2", "#A1A3E8", "#6756A4"]
+PRIMARY = "#237A69"
+DEEP = "#213F38"
+LAVENDER = "#E4F2E8"
+PALETTE = ["#247A69", "#F18C73", "#E4B458", "#7CAFD0", "#84B39B"]
 
-st.set_page_config(page_title=f"{APP_TITLE} | 음식 수요 예측", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title=f"{APP_TITLE} | 음식 수요 예측", page_icon="🥗", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""
 <style>
-:root {color-scheme: light;}
-[data-testid="stAppViewContainer"] {background:#FBFAFF; color:#2D2440;}
-[data-testid="stSidebar"] {background:#F2EDFB; border-right:1px solid #DED3F1;}
-[data-testid="stHeader"] {background:transparent;}
-.block-container {padding-top: 1.25rem; padding-bottom: 3rem; max-width: 1320px;}
-h1, h2, h3, h4 {color:#302047 !important; letter-spacing:-.035em;}
-p, li, label, [data-testid="stMarkdownContainer"] {color:#372D49;}
-[data-testid="stMetric"] {background:#FFFFFF; border:1px solid #E4DDF3; border-radius:16px; padding:16px 17px; box-shadow:0 6px 14px rgba(79,50,130,.035);}
-[data-testid="stMetricLabel"] {color:#655875;}
-[data-testid="stMetricValue"] {color:#3E285B; font-weight:760;}
-div.stButton > button[kind="primary"],div.stDownloadButton > button[kind="primary"] {background:#7855B5; border-color:#7855B5; color:white;}
-div.stButton > button {border-radius:10px;}
-[data-testid="stTabs"] button {font-size: 1rem;}
-.title-banner {background:linear-gradient(110deg,#ECE4FA 0%,#F6F0FF 70%,#FFFFFF 100%); border:1px solid #E6DAF5; border-radius:22px; padding:29px 32px; margin:6px 0 23px;}
-.title-banner h1 {margin:0; font-size:2.45rem; line-height:1.25; color:#472B72 !important;}
-.title-banner p {margin:9px 0 0; font-size:1.07rem; font-weight:500; color:#64527A;}
-.label {font-size:.82rem; letter-spacing:.08em; font-weight:800; color:#7452AC; margin-bottom:6px;}
-.section-caption {color:#7B7088; font-size:.91rem; margin-top:-5px; margin-bottom:20px;}
-.info-strip {background:#F1ECFA; border:1px solid #E2D7F1; padding:17px 20px; border-radius:13px; margin:14px 0 22px; line-height:1.65; color:#47365D;}
-.slim-rule {height:1px; background:#EAE3F3; margin:23px 0;}
-[data-testid="stDataFrame"] {border:1px solid #E4D9F1; border-radius:12px; overflow:hidden;}
-@media (max-width: 700px) {.title-banner {padding:22px 19px;} .title-banner h1{font-size:1.8rem;} .block-container{padding-left:1rem;padding-right:1rem;}}
+/* MENU INSIGHT - modern food studio palette: sage, teal, peach, honey, warm ivory */
+:root { color-scheme:light; --ink:#253C35; --teal:#237A69; --cream:#FBFBF7; --mint:#E7F2EB; --peach:#FDEDE5; --orange:#E57857; --honey:#E7B454; --blue:#EAF3F7; }
+html, body, [class*="css"] {font-family: 'Pretendard', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;}
+[data-testid="stAppViewContainer"] {background:linear-gradient(180deg,#FBFBF6 0%,#F7FAF6 60%,#FFFFFF 100%); color:#253C35;}
+[data-testid="stHeader"] {background:rgba(251,251,247,.90);}
+.block-container {padding-top:1.55rem; padding-bottom:4rem; max-width:1330px;}
+[data-testid="stMainBlockContainer"] {color:#263D35;}
+h1,h2,h3,h4 {color:#263D35 !important; letter-spacing:-.045em; font-weight:780 !important;}
+h2,h3 {margin-top:.5rem !important;}
+[data-testid="stMain"] p, [data-testid="stMain"] label, [data-testid="stMain"] li {color:#384D45;}
+[data-testid="stCaptionContainer"] p {color:#66766D !important;}
+/* Navy/forest sidebar for a deliberate contrast with the warm content area */
+[data-testid="stSidebar"] {background:linear-gradient(180deg,#183C35 0%,#234B42 100%); border-right:0;}
+[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3,
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {color:#F6FAF7 !important;}
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {color:#B4D1C4 !important;}
+[data-testid="stSidebar"] hr {border-color:rgba(255,255,255,.18);}
+[data-testid="stSidebar"] [role="radiogroup"] label {padding:.28rem .3rem; border-radius:9px;}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover {background:rgba(255,255,255,.07);}
+[data-testid="stSidebar"] [data-baseweb="radio"] [aria-checked="true"] {border-color:#F9B769;}
+.sidebrand {border:1px solid rgba(255,255,255,.18); border-radius:19px; padding:21px 20px 19px; background:rgba(255,255,255,.06); margin-bottom:22px;}
+.sidebrand .brand-kicker {font-size:.69rem; font-weight:800; letter-spacing:.14em; color:#FBCB8F !important;}
+.sidebrand strong {display:block;font-size:1.36rem; margin:9px 0 4px; color:#FFFFFF; letter-spacing:-.045em;}
+.sidebrand .brand-desc {display:block; font-size:.84rem; line-height:1.48;color:#C8DDD2 !important;}
+/* Hero banner with multiple food-inspired colors */
+.title-banner {position:relative; overflow:hidden; isolation:isolate;
+ background:linear-gradient(112deg,#19453C 0%,#287762 58%,#68A58C 100%);
+ border-radius:24px; padding:37px 43px 40px; margin:4px 0 28px;
+ box-shadow:0 14px 32px rgba(27,85,67,.15);}
+.title-banner::before {content:"";position:absolute;top:0;left:0;right:0;height:6px;
+ background:linear-gradient(90deg,#FFCA78 0 35%,#F49578 35% 69%,#C1E6CE 69% 100%);}
+.title-banner::after {content:"";position:absolute;z-index:-1;right:-45px;top:-115px;
+ width:380px;height:380px;border-radius:50%;border:60px solid rgba(255,224,173,.17);}
+.title-banner .label {color:#FFDDAE !important;font-size:.78rem;letter-spacing:.16em;font-weight:840;margin-bottom:13px;}
+.title-banner h1 {color:#FFFFFF !important;font-size:2.45rem;line-height:1.26;margin:0;font-weight:800;}
+.title-banner p {color:#EAF7EF !important;margin:14px 0 0;font-size:1.07rem;font-weight:510;line-height:1.7;max-width:860px;}
+/* Horizontal journey chips reinforce the app's 3-step workflow */
+.step-guide {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:-5px 0 26px;}
+.step-guide > div {padding:14px 17px;border-radius:14px;border:1px solid #DAE8DD;background:#F0F7F1;}
+.step-guide > div:nth-child(2) {background:#FFF1E8;border-color:#F5D9C7;}
+.step-guide > div:nth-child(3) {background:#EAF3F8;border-color:#D5E5EE;}
+.step-guide strong {display:block;color:#235D4F;font-size:.95rem;}
+.step-guide > div:nth-child(2) strong {color:#A6573A;}
+.step-guide > div:nth-child(3) strong {color:#356780;}
+.step-guide small {display:block;margin-top:3px;color:#5E7167;font-size:.83rem;}
+/* Focus: readable forms, uploader and cards */
+[data-testid="stMetric"] {background:#FFFFFF;border:1px solid #E1EAE1;border-top:4px solid #368E77;border-radius:17px;
+ padding:19px 20px;box-shadow:0 7px 23px rgba(41,77,58,.05);min-height:116px;}
+[data-testid="stHorizontalBlock"] > div:nth-child(3n+2) [data-testid="stMetric"] {border-top-color:#F19B78;}
+[data-testid="stHorizontalBlock"] > div:nth-child(3n+3) [data-testid="stMetric"] {border-top-color:#E1B65E;}
+[data-testid="stMetricLabel"] p {color:#627367 !important;font-size:.91rem !important;font-weight:670 !important;}
+[data-testid="stMetricValue"] {color:#253E35 !important;font-weight:820;}
+[data-testid="stFileUploaderDropzone"] {background:#F0F8F2 !important;border:1.8px dashed #96C7AA !important;border-radius:16px;padding:12px;}
+[data-testid="stFileUploader"] label {font-weight:720 !important;}
+[data-testid="stForm"] {background:#FFFFFF;border:1px solid #E2E9E0;border-radius:18px;padding:16px 18px;}
+[data-testid="stExpander"] {border:1px solid #DFE7E0 !important; border-radius:13px; background:#FFFFFF;}
+[data-testid="stDataFrame"] {border:1px solid #DFE7E0; border-radius:13px;overflow:hidden;}
+[data-testid="stAlert"] {border-radius:12px;}
+[data-baseweb="select"] > div,[data-testid="stNumberInput"] input,[data-testid="stTextInput"] input {border-radius:11px;}
+div.stButton > button[kind="primary"],div.stDownloadButton > button[kind="primary"],
+[data-testid="stFormSubmitButton"] button[kind="primary"] {background:#237A69 !important;border:1px solid #237A69 !important;color:#FFFFFF !important;font-weight:750;border-radius:12px;min-height:43px;}
+div.stButton > button[kind="primary"]:hover,div.stDownloadButton > button[kind="primary"]:hover,
+[data-testid="stFormSubmitButton"] button[kind="primary"]:hover {background:#16594C !important;border-color:#16594C !important;}
+div.stButton > button, div.stDownloadButton > button {border-radius:12px;font-weight:650;}
+[data-testid="stTabs"] button {font-size:1rem;}
+.label {font-size:.82rem;letter-spacing:.09em;font-weight:760;color:#247A69;margin-bottom:6px;}
+.section-caption {color:#697A70;font-size:.96rem;margin-top:-5px;margin-bottom:18px;line-height:1.7;}
+.info-strip {background:linear-gradient(90deg,#EAF5ED 0%,#F5F9F2 100%);border:1px solid #D4E8D7;
+ padding:18px 21px;border-left:4px solid #2A9A7A;border-radius:13px;margin:17px 0 24px;line-height:1.75;color:#315246;}
+.info-strip b {color:#1A6B59;}
+.slim-rule {height:1px;background:#E1E9E2;margin:26px 0;}
+[data-testid="stPlotlyChart"] {background:#FFFFFF;border:1px solid #E5EDE6;border-radius:15px;padding:4px;}
+/* Accessibility: dark contrast on light and small layouts */
+@media(max-width:850px){.step-guide{grid-template-columns:1fr;} .title-banner{padding:29px 24px 31px;}.title-banner h1{font-size:2.05rem;}}
+@media(max-width:600px){.title-banner{padding:26px 20px 28px;border-radius:18px;}.title-banner h1{font-size:1.78rem;}.title-banner p{font-size:1rem;}.block-container{padding-left:1rem;padding-right:1rem;}}
 </style>
 """, unsafe_allow_html=True)
 
@@ -112,12 +166,12 @@ def style_plot(fig, height=360):
         template="plotly_white", height=height,
         margin=dict(l=16, r=15, t=24, b=18),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="white",
-        font=dict(color="#413451", size=13),
+        font=dict(color="#334D41", size=13),
         title_font_color=DEEP,
         legend_title_text="",
     )
-    fig.update_xaxes(showgrid=False, linecolor="#E4DCEE")
-    fig.update_yaxes(gridcolor="#EEE8F6", zerolinecolor="#EEE8F6")
+    fig.update_xaxes(showgrid=False, linecolor="#E3EBE5")
+    fig.update_yaxes(gridcolor="#E9F0E9", zerolinecolor="#E9F0E9")
     return fig
 
 
@@ -137,7 +191,7 @@ def display_meal(meal_id: int, meal_info: pd.DataFrame) -> str:
 def title_banner():
     st.markdown(f"""
     <div class="title-banner">
-      <div class="label">WEEKLY FOOD DEMAND FORECAST</div>
+      <div class="label">FOOD DATA · BETTER DECISIONS</div>
       <h1>{APP_TITLE}</h1>
       <p>{APP_SUBTITLE}</p>
     </div>
@@ -146,16 +200,16 @@ def title_banner():
 
 # 두 가지 모드는 하나의 웹앱에 있습니다.
 # 1) Kaggle: 공개 데이터 + 사전 학습 모델로 체험
-# 2) 내 가게: 내 판매 기록을 업로드하고 별도 모델로 재학습
+# 2) 매장 데이터 분석: 매장 판매 기록을 업로드하고 별도 모델로 재학습
 with st.sidebar:
-    st.markdown("### 메뉴인사이트")
+    st.markdown('<div class="sidebrand"><span class="brand-kicker">SMART FOOD OPERATIONS</span><strong>메뉴인사이트</strong><span class="brand-desc">판매 기록을 더 나은 준비 계획으로</span></div>', unsafe_allow_html=True)
     mode = st.radio("데이터 사용 방식",
-        ["내 가게 데이터 분석", "Kaggle 예시 데이터 체험"],
+        ["매장 데이터 분석", "Kaggle 예시 데이터 체험"],
         index=0, key="service_mode",
-        help="내 가게 모드는 판매 파일로 다시 학습합니다. 예시 모드는 공개 데이터를 사용합니다.")
+        help="매장 데이터 분석 모드는 판매 파일로 다시 학습합니다. 예시 모드는 공개 데이터를 사용합니다.")
     st.divider()
 
-if mode == "내 가게 데이터 분석":
+if mode == "매장 데이터 분석":
     from store_ui import render_custom_app
     render_custom_app()
     st.stop()
@@ -178,7 +232,7 @@ centers = centers_data()
 report = evaluation_data()
 
 with st.sidebar:
-    st.caption("Kaggle Food Demand Forecasting 데이터로 체험합니다. 내 가게 분석은 위에서 모드를 변경하세요.")
+    st.caption("Kaggle Food Demand Forecasting 데이터로 체험합니다. 매장 데이터 분석은 위에서 모드를 변경하세요.")
     page = st.radio("메뉴", [
         "프로젝트 소개", "데이터 탐색", "전처리·변수", "모델 성능 비교",
         "주문량 예측", "주간 준비 계획",
@@ -192,7 +246,7 @@ with st.sidebar:
 title_banner()
 
 if page == "프로젝트 소개":
-    section("공개 데이터 체험", "Kaggle의 메뉴·센터 데이터를 활용한 데모입니다. 내 가게 분석은 별도 모드를 이용하세요.")
+    section("공개 데이터 체험", "Kaggle의 메뉴·센터 데이터를 활용한 데모입니다. 매장 데이터 분석은 별도 모드를 이용하세요.")
     st.markdown(
         "음식을 지나치게 많이 준비하면 남는 재고가 발생하고, 너무 적게 준비하면 판매 기회를 놓칠 수 있습니다. "
         "이 앱은 과거 주문 기록과 가격·프로모션 정보를 바탕으로 **주간 메뉴별 주문량을 예측**하고 "
@@ -225,7 +279,7 @@ if page == "프로젝트 소개":
 elif page == "데이터 탐색":
     section("주문 데이터 탐색", "주문량의 규모와 패턴을 확인해 보세요.")
     view = train
-    st.info("여기는 Kaggle 예시 데이터 체험 모드입니다. 실제 가게 데이터를 학습하려면 사이드바의 ‘내 가게 데이터 분석’ 모드를 사용하세요.")
+    st.info("여기는 Kaggle 예시 데이터 체험 모드입니다. 실제 매장 데이터를 학습하려면 사이드바의 ‘매장 데이터 분석’ 모드를 사용하세요.")
     options = ["전체"] + sorted(view.category.dropna().astype(str).unique().tolist())
     a, b = st.columns([2, 2])
     with a:
@@ -319,7 +373,7 @@ elif page == "모델 성능 비교":
                     "WAPE":"WAPE % (낮을수록 좋음)"}), use_container_width=True, hide_index=True)
     fig = px.bar(rank, x="WAPE", y="name", orientation="h", text="WAPE",
                  labels={"WAPE":"가중 절대 백분율 오차(%)", "name":"모델"})
-    fig.update_traces(marker_color=PRIMARY, texttemplate="%{text:.1f}%", textposition="outside")
+    fig.update_traces(marker_color="#E6B45B", texttemplate="%{text:.1f}%", textposition="outside")
     fig.update_layout(yaxis={"categoryorder":"total descending"})
     st.plotly_chart(style_plot(fig, 350), use_container_width=True)
     st.info("MAE는 평균 절대 오차, RMSE는 큰 오차에 더 민감한 지표, WAPE는 전체 실제 주문량 대비 절대 오차의 비율입니다. 모두 낮을수록 좋습니다.")
@@ -375,7 +429,7 @@ elif page == "주문량 예측":
         fig.add_trace(go.Scatter(x=history.week, y=history.num_orders, name="과거 실제 주문량",
                                  mode="lines+markers", line=dict(color=PRIMARY, width=3)))
         fig.add_trace(go.Scatter(x=[chosen_week], y=[predicted], name="선택 주차 AI 예측",
-                                 mode="markers", marker=dict(color="#E19D50", size=15, symbol="diamond")))
+                                 mode="markers", marker=dict(color="#EF916C", size=15, symbol="diamond")))
         fig.update_layout(xaxis_title="주차", yaxis_title="주문 수량(개)")
         st.plotly_chart(style_plot(fig, 360), use_container_width=True)
     st.markdown('<div class="info-strip"><b>운영 시뮬레이션</b><br>추천 준비 수량 = AI 예상 주문량 × (1 + 여유율). 예측 오차가 있을 수 있으며, 여유율은 운영자가 설정하는 가정값입니다. 가격·프로모션 값을 바꿔 보는 기능은 조건별 예측 비교일 뿐, 가격 변경의 인과적 효과를 보장하지 않습니다.</div>', unsafe_allow_html=True)
@@ -417,7 +471,7 @@ elif page == "주간 준비 계획":
     display = selected.nlargest(10, "예상 주문량").sort_values("예상 주문량")
     fig = px.bar(display, x="예상 주문량", y="메뉴", orientation="h",
                  labels={"예상 주문량": "예상 주문량(개)"})
-    fig.update_traces(marker_color=PRIMARY)
+    fig.update_traces(marker_color="#E88469")
     st.plotly_chart(style_plot(fig, 390), use_container_width=True)
     st.caption("권장 준비량은 예측치와 지정한 여유율로 계산한 계획 수치입니다. 실재고·유통기한·폐기비용·식재료 소요량을 반영한 최적화 결과는 아닙니다.")
 

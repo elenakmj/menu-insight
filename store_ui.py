@@ -14,9 +14,9 @@ from store_forecast import (
     prepare_weekly, read_uploaded,
 )
 
-DARK = "#32264B"
-PURPLE = "#7755BB"
-ORANGE = "#E2A55D"
+DARK = "#26483E"
+PURPLE = "#287E69"
+ORANGE = "#EC8A65"
 
 
 def themed(fig, height=340):
@@ -27,22 +27,23 @@ def themed(fig, height=340):
         font=dict(color=DARK, size=12), legend_title_text="",
     )
     fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(gridcolor="#F0EAF8")
+    fig.update_yaxes(gridcolor="#E7EEE7")
     return fig
 
 
 def render_custom_app():
-    st.markdown('''<div class="title-banner"><div class="label">MY STORE · AI FORECAST</div>
-        <h1>내 가게 수요 분석</h1>
+    st.markdown('''<div class="title-banner"><div class="label">STORE DATA · DEMAND FORECAST</div>
+        <h1>매장 수요 분석</h1>
         <p>판매 기록을 업로드하면 매장별·메뉴별 주간 수요를 학습하고, 다음 주 준비 계획을 만들어 줍니다.</p>
         </div>''', unsafe_allow_html=True)
 
+    st.markdown('<div class="step-guide"><div><strong>01 · 판매 기록</strong><small>CSV·Excel 업로드 또는 샘플 체험</small></div><div><strong>02 · 수요 분석</strong><small>판매 패턴 분석 및 모델 비교</small></div><div><strong>03 · 준비 계획</strong><small>다음 주 메뉴별 추천 수량</small></div></div>', unsafe_allow_html=True)
     st.subheader("판매 데이터 불러오기")
-    st.caption("이 모드에서는 **업로드한 가게의 판매 기록으로 새 모델을 학습**합니다. Kaggle 모델을 내 가게에 그대로 적용하지 않습니다.")
-    input_mode = st.radio("데이터 준비", ["내 가게 파일 업로드", "가상 카페 샘플 체험"],
+    st.caption("이 모드에서는 **업로드한 매장의 판매 기록으로 새 모델을 학습**합니다. Kaggle 모델을 다른 매장에 그대로 적용하지 않습니다.")
+    input_mode = st.radio("데이터 준비", ["판매 데이터 업로드", "가상 카페 샘플 체험"],
                            horizontal=True, key="shop_input_mode")
     sample_bytes = demo_store_csv()
-    if input_mode == "내 가게 파일 업로드":
+    if input_mode == "판매 데이터 업로드":
         one, two = st.columns([2, 1])
         with one:
             file = st.file_uploader("판매 데이터 CSV 또는 Excel(.xlsx)", type=["csv", "xlsx"],
@@ -61,7 +62,7 @@ def render_custom_app():
         rawbytes = file.getvalue()
         filename = file.name
     else:
-        st.info("현재 데이터는 **실제 가게 자료가 아닌, 기능 시연용 가상 카페 매출 기록**입니다.")
+        st.info("현재 데이터는 **실제 매장 자료가 아닌, 기능 시연용 가상 카페 매출 기록**입니다.")
         rawbytes = sample_bytes
         filename = "가상카페_샘플.csv"
         st.download_button("가상 카페 샘플 CSV 다운로드", sample_bytes, filename, "text/csv")
@@ -154,7 +155,7 @@ def render_custom_app():
     menu_tot = weekly.groupby("menu", as_index=False)["quantity"].sum().nlargest(10, "quantity")
     fig = px.bar(menu_tot.sort_values("quantity"), x="quantity", y="menu", orientation="h",
                  labels={"quantity":"판매수량", "menu":"메뉴"})
-    fig.update_traces(marker_color=PURPLE)
+    fig.update_traces(marker_color=ORANGE)
     with b:
         st.markdown("**판매량 상위 메뉴**")
         st.plotly_chart(themed(fig), use_container_width=True)
@@ -170,7 +171,7 @@ def render_custom_app():
                          use_container_width=True, hide_index=True)
         with right:
             fig = px.bar(metrics.sort_values("MAE", ascending=False), x="MAE", y="모델", orientation="h",
-                         text="MAE", color_discrete_sequence=[PURPLE])
+                         text="MAE", color_discrete_sequence=["#7EAC99"])
             fig.update_traces(texttemplate="%{text:.1f}", textposition="outside")
             st.plotly_chart(themed(fig, 270), use_container_width=True)
         st.info(f"검증: 최근 {report['validation_weeks']}주 · 학습 {report['rows_train']:,}행 · 검증 {report['rows_validation']:,}행 · 선택된 예측 방법: **{report['model']}**")
