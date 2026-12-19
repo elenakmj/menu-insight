@@ -140,68 +140,113 @@ class ForecastResult:
     span_days:int
 
 
-def predict(df:pd.DataFrame, days:int=7) -> ForecastResult:
-    """Make the next 1–7 days of menu forecasts using only the supplied dataset.
+def _observed_weekday_rule(history:pd.Series, when:pd.Timestamp) -> float:
+    """Baseline from recorded store-open dates only; unrecorded days are never zero-filled."""
+    history=history.dropna().sort_index().astype(float)
+    if history.empty:return 0.0
+    recent=history.iloc[-14:]
+    comparable=history[history.index.weekday==pd.Timestamp(when).weekday()].iloc[-4:]
+    base=float(recent.mean())
+    if len(comparable)>=2:
+        est=0.70*float(comparable.mean())+0.30*base
+    elif len(comparable)==1:
+        est=0.50*float(comparable.mean())+0.50*base
+    else:
+        est=base
+    return max(0.,est)
 
-    A chronological holdout compares a random forest against a weekday-average baseline.
-    If the RF does not improve holdout MAE, the baseline is used.
+
+def predict(df:pd.DataFrame, days:int=7) -> ForecastResult:
+    """Forecast 1–7 days after the *last recorded date* using only this data.
+
+    Machine learning is used only for >=45 consecutive daily records; a
+    weekday baseline is used otherwise without treating absent dates as zero.
+    Scores, when available, use an ordered holdout of past observations.
     """
     df=df.copy(); days=int(np.clip(days,1,7))
-    end=pd.Timestamp(df['날짜'].max()); start=pd.Timestamp(df['날짜'].min())
-    span=(end-start).days+1
-    if span<14: raise ValueError('일별 예측에는 14일 이상 판매 기록이 필요합니다. 6~8주 이상을 권장합니다.')
-    # Zero sales for a menu on a date are assumed only if some other sales are recorded that day.
-    active=set(pd.to_datetime(df['날짜']).tolist())
-    full=pd.date_range(start,end,freq='D')
-    coverage=len(active)/len(full)
-    # Keep a contiguous timeline. Missing full-store dates remain NaN rather than silently zero.
-    bymenu=df.groupby(['날짜','메뉴명'])['판매수량'].sum().unstack('메뉴명').reindex(full)
-    bymenu.loc[bymenu.index.isin(list(active))] = bymenu.loc[bymenu.index.isin(list(active))].fillna(0)
-    if bymenu.isna().any().any():
-        # Nearby-known values are used only as an approximation for continuity of lags.
-        bymenu=bymenu.ffill().bfill()
-    menus=bymenu.columns.tolist()
-    values=bymenu.to_numpy(dtype=float)
-    X=[]; y=[]; times=[]
-    for i in range(28,len(full)):
-        for j in range(len(menus)):
-            v=values[:i,j].tolist()
-            X.append(_feature(v,full[i],j)); y.append(values[i,j]); times.append(i)
-    if len(full)<45 or len(X)<60:
-        fitted=None; score_df=pd.DataFrame([{'방식':'요일별 과거 평균(기본)','MAE':np.nan}]); chosen='요일별 과거 평균'
-        note='자료가 짧아 머신러닝 대신 최근 같은 요일의 평균으로 예측했습니다. 6~8주 이상의 일별 기록을 권장합니다.'
+    last=pd.Timestamp(df['날짜'].max()).normalize()
+    first=pd.Timestamp(df['날짜'].min()).normalize()
+    observed=pd.DatetimeIndex(sorted(pd.to_datetime(df['날짜']).unique()))
+    span=int((last-first).days+1)
+    if len(observed)<14 or span<14:
+        raise ValueError('예측에는 서로 다른 날짜의 판매 기록이 최소 14일 필요합니다. 6~8주 이상의 기록을 권장합니다.')
+    coverage=len(observed)/span
+    # A menu not listed on an observed sales day is treated as zero sales that
+    # day.  A whole missing day is never imputed, because it may be a closure.
+    panel=(df.groupby(['날짜','메뉴명'])['판매수량'].sum()
+             .unstack('메뉴명').reindex(observed).fillna(0))
+    menus=panel.columns.tolist()
+    scores=[]; chosen='요일별 과거 평균'; model=None
+
+    can_fit_ml=(span>=45 and len(observed)==span)
+    if can_fit_ml:
+        values=panel.to_numpy(dtype=float)
+        X=[]; y=[]; timestamps=[]; menu_ids=[]
+        for i in range(28,span):
+            for j in range(len(menus)):
+                X.append(_feature(values[:i,j].tolist(),observed[i],j))
+                y.append(values[i,j]);timestamps.append(i);menu_ids.append(j)
+        X=np.asarray(X,float);y=np.asarray(y,float);timestamps=np.asarray(timestamps,int)
+        holdout=max(7,min(21,span//5))
+        cut=span-holdout
+        train=timestamps<cut;test=~train
+        if bool(train.any()) and bool(test.any()):
+            rf=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,
+                                     random_state=42,n_jobs=-1)
+            rf.fit(X[train],y[train])
+            rf_pred=np.maximum(0,rf.predict(X[test]))
+            rule_pred=np.asarray([
+                _rule(values[:int(t),int(j)].tolist())
+                for t,j in zip(timestamps[test],np.asarray(menu_ids)[test])
+            ])
+            mae_rule=float(mean_absolute_error(y[test],rule_pred))
+            mae_rf=float(mean_absolute_error(y[test],rf_pred))
+            scores=[{'방식':'요일별 과거 평균(기준선)','MAE':round(mae_rule,2)},
+                    {'방식':'랜덤포레스트(머신러닝)','MAE':round(mae_rf,2)}]
+            if mae_rf<mae_rule:
+                model=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,
+                                            random_state=42,n_jobs=-1)
+                model.fit(X,y)
+                chosen='랜덤포레스트'
+            note='연속된 날짜의 판매 기록을 시간 순서로 나누어 최근 기간의 다음 날 예측 오차(MAE)를 비교했습니다. 미래 여러 날의 예측 오차는 이보다 클 수 있습니다.'
+        else:
+            can_fit_ml=False
+
+    if not can_fit_ml:
+        # Score the weekday baseline using a small ordered holdout only when
+        # there are enough *observed dates*.  Never fake a validation score.
+        test_days=max(5,min(14,len(observed)//5))
+        cut=max(14,len(observed)-test_days)
+        actual=[]; forecast=[]
+        for i in range(cut,len(observed)):
+            for menu in menus:
+                history=panel[menu].iloc[:i]
+                actual.append(float(panel[menu].iloc[i]))
+                forecast.append(_observed_weekday_rule(history,observed[i]))
+        scores=[{'방식':'요일별 과거 평균(기본)','MAE':round(float(mean_absolute_error(actual,forecast)),2) if actual else np.nan}]
+        note='자료가 짧거나 날짜가 연속적이지 않아 머신러닝 대신 기록된 영업일의 요일별 판매 패턴으로 추정했습니다. 6~8주 이상, 가급적 연속된 기록을 확보하면 검증에 도움이 됩니다.'
+
+    # Project forward; previously predicted days are used only for multi-day
+    # projections.  Unrecorded past dates never become zero or fake sales.
+    future=[]
+    if model is not None:
+        histories={m:panel[m].to_list() for m in menus}
     else:
-        X=np.array(X);y=np.array(y);times=np.array(times)
-        cut=len(full)-max(7,min(21,len(full)//5))
-        train=times<cut;test=~train
-        model=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,random_state=42,n_jobs=-1)
-        model.fit(X[train],y[train])
-        p=np.maximum(0,model.predict(X[test]))
-        true=y[test]
-        baseline=[]
-        for i,j in [(i,j) for i in range(cut,len(full)) for j in range(len(menus))]:
-            baseline.append(_rule(values[:i,j].tolist()))
-        baseline=np.asarray(baseline,dtype=float)
-        # Each holdout row uses actual past known sales; this is next-day, not 7-day multi-step validation.
-        ae_model=float(mean_absolute_error(true,p));ae_rule=float(mean_absolute_error(true,baseline))
-        score_df=pd.DataFrame([{'방식':'요일별 과거 평균(기준선)','MAE':ae_rule}, {'방식':'랜덤포레스트(머신러닝)','MAE':ae_model}])
-        if ae_model<ae_rule:
-            fitted=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,random_state=42,n_jobs=-1)
-            fitted.fit(X,y);chosen='랜덤포레스트'
-        else: fitted=None;chosen='요일별 과거 평균'
-        note='최근 기간의 다음 날 판매량을 기준으로 두 방식을 검증했고, 평균 오차(MAE)가 더 작은 방법을 선택했습니다. 7일 예측은 반복 추정이므로 오차가 커질 수 있습니다.'
-    history={menu:bymenu[menu].to_list() for menu in menus}
-    last_date=end
-    rows=[]
-    for k in range(1,days+1):
-        next_date=last_date+pd.Timedelta(days=k)
+        histories={m:panel[m].copy() for m in menus}
+    for step in range(1,days+1):
+        when=last+pd.Timedelta(days=step)
         for j,menu in enumerate(menus):
-            h=history[menu]
-            estimate = float(fitted.predict(np.asarray([_feature(h,next_date,j)]))[0]) if fitted is not None else _rule(h)
-            estimate=max(0,estimate)
-            rows.append({'날짜':next_date,'요일':['월','화','수','목','금','토','일'][next_date.weekday()],
-                         '메뉴명':menu,'예상판매량':int(round(estimate))})
-            h.append(estimate)
-    daily=pd.DataFrame(rows)
-    if coverage < .85: note += f' 전체 날짜 중 실제 기록이 있는 날의 비율이 {coverage:.0%}이므로 휴무·누락 데이터를 구분할 필요가 있습니다.'
-    return ForecastResult(daily,score_df,chosen,note,span)
+            history=histories[menu]
+            if model is not None:
+                val=float(model.predict(np.asarray([_feature(history,when,j)]))[0])
+                history.append(max(0.,val))
+            else:
+                val=_observed_weekday_rule(history,when)
+                history.loc[when]=max(0.,val)
+            future.append({'날짜':when,'요일':['월','화','수','목','금','토','일'][when.weekday()],
+                           '메뉴명':menu,'예상판매량':int(round(max(0.,val)))})
+    if coverage<1.0:
+        note+=(f' 전체 {span}일 중 {len(observed)}일만 기록되었습니다 ({coverage:.0%}). '
+               '기록 없는 날은 0건으로 대체하지 않았으며 휴무·누락 여부를 확인해야 합니다.')
+    note+=' 영업하지 않는 미래 날짜, 기상, 품절 등은 자동으로 반영되지 않습니다.'
+    return ForecastResult(pd.DataFrame(future),pd.DataFrame(scores),chosen,note,span)

@@ -111,6 +111,8 @@ hr{border-color:#E6E0F1!important}
 @media(max-width:1150px){.rank-name{width:30%;font-size:.71rem}.rank-number{width:53px;font-size:.73rem}}
 </style>''',unsafe_allow_html=True)
 
+# The exact cooking-hat mark is an SVG, not a platform-dependent emoji.
+CHEF='''<svg viewBox="0 0 42 42" aria-hidden="true" fill="none" stroke="#6E3EBB" stroke-width="2.8" stroke-linejoin="round"><path d="M9 24a9 9 0 0 1 2-17 11 11 0 0 1 20 1 8 8 0 0 1 2 16"/><path d="M9 24h24v12H9z"/><path d="M15 24v12M27 24v12" stroke-width="2.2"/></svg>'''
 # Password is stored only in Streamlit Community Cloud Secrets, never in GitHub.
 import hmac
 try:
@@ -121,7 +123,8 @@ if not _secret_password:
     st.error('배포 설정에서 Streamlit Secrets에 APP_PASSWORD를 먼저 등록해 주세요.')
     st.stop()
 if not st.session_state.get('is_authenticated', False):
-    st.markdown('<div class="login-heading"><span class="login-icon">♧</span><h2>메뉴인사이트</h2><p>판매 분석과 수요 예측을 시작하려면 비밀번호를 입력해 주세요.</p></div>',unsafe_allow_html=True)
+    st.markdown('<style>.block-container{max-width:680px!important;padding-top:3.2rem!important}.login-heading svg{width:51px;height:51px;margin-bottom:8px}</style>',unsafe_allow_html=True)
+    st.markdown(f'<div class="login-heading">{CHEF}<h2>메뉴인사이트</h2><p>판매 분석과 수요 예측을 시작하려면 비밀번호를 입력해 주세요.</p></div>',unsafe_allow_html=True)
     with st.form('login_form'):
         _entered_password = st.text_input('비밀번호', type='password')
         _login = st.form_submit_button('입장하기',type='primary',use_container_width=True)
@@ -133,8 +136,6 @@ if not st.session_state.get('is_authenticated', False):
             st.error('비밀번호가 일치하지 않습니다.')
     st.stop()
 
-# The exact cooking-hat mark is an SVG, not a platform-dependent emoji.
-CHEF='''<svg viewBox="0 0 42 42" aria-hidden="true" fill="none" stroke="#6E3EBB" stroke-width="2.8" stroke-linejoin="round"><path d="M9 24a9 9 0 0 1 2-17 11 11 0 0 1 20 1 8 8 0 0 1 2 16"/><path d="M9 24h24v12H9z"/><path d="M15 24v12M27 24v12" stroke-width="2.2"/></svg>'''
 st.sidebar.markdown(f'<div class="brand">{CHEF}<span>메뉴인사이트</span></div><div class="brand-sub">MENU INSIGHT · AI FOOD ANALYTICS</div>',unsafe_allow_html=True)
 
 if 'page' not in st.session_state: st.session_state.page='🏠 홈'
@@ -181,6 +182,9 @@ def set_data(raw,source):
     st.session_state.source=source
     st.session_state.store=sorted(data['매장명'].unique())[0]
     st.session_state.forecast=None
+    st.session_state.preferred_range=None
+    for _k in ('period_sales','period_menu','trend_unit'):
+        st.session_state.pop(_k,None)
     return True
 
 @st.cache_data(ttl=24*3600,show_spinner=False)
@@ -200,13 +204,133 @@ def fmt_cash(value):
     currency='₩' if st.session_state.source and '매장 파일' in st.session_state.source else '자료 통화'
     return (f'₩{value:,.0f}' if currency=='₩' else f'{value:,.0f}')
 
+# A single uploaded dataset can power different analysis windows.  The selection
+# changes displayed analytics only; forecasting always trains on ALL loaded dates.
+ANALYSIS_WINDOWS = [
+    ('최근 7일', 7), ('최근 4주', 28), ('최근 8주', 56),
+    ('최근 3개월', 90), ('최근 6개월', 180), ('최근 1년', 365),
+    ('전체 기간', None),
+]
+
+def analysis_period_ui(full_df:pd.DataFrame, widget_key:str):
+    last = pd.Timestamp(full_df['날짜'].max()).normalize()
+    first = pd.Timestamp(full_df['날짜'].min()).normalize()
+    covered = (last-first).days+1
+    available = [(name,days) for name,days in ANALYSIS_WINDOWS if days is None or covered>=days]
+    labels = [name for name,_ in available]
+    preferred = st.session_state.get('preferred_range')
+    if preferred not in labels:
+        preferred = '최근 8주' if covered>=90 else ('최근 4주' if covered>=56 else '전체 기간')
+    chosen = st.selectbox('분석 조회 기간',labels,index=labels.index(preferred),key=widget_key,
+                          help='데이터에 실제 존재하는 기간만 선택할 수 있습니다. 최근 기간은 업로드된 마지막 기록일 기준입니다.')
+    st.session_state.preferred_range=chosen
+    n_days=dict(available)[chosen]
+    begin = max(first,last-pd.Timedelta(days=n_days-1)) if n_days else first
+    filtered = full_df[(full_df['날짜']>=begin)&(full_df['날짜']<=last)].copy()
+    n_observed=int(filtered['날짜'].nunique())
+    n_calendar=int((last-begin).days+1)
+    st.caption(f'📅 선택 기간: {begin:%Y.%m.%d} ~ {last:%Y.%m.%d} · 기록된 날 {n_observed}일 / 달력 기준 {n_calendar}일')
+    if n_observed < n_calendar:
+        st.caption(f'⚠️ 선택 기간에 기록이 없는 날이 {n_calendar-n_observed}일 있습니다. 0원으로 간주하지 않으며, 휴무일인지 기록 누락인지 확인이 필요합니다.')
+    if n_calendar<14:
+        st.caption('ℹ️ 짧은 기간: 일별 매출과 메뉴 판매 현황은 볼 수 있지만, 여러 주의 증감이나 반복되는 요일 특성을 판단하기는 어렵습니다.')
+    return filtered
+
+def trend_summary(df:pd.DataFrame, unit:str) -> pd.DataFrame:
+    z=daily_summary(df)
+    if unit=='일별': return z
+    z=z.set_index('날짜')
+    if unit=='주별':
+        return z.resample('W-SUN').agg({'판매수량':lambda a:a.sum(min_count=1),'매출액':lambda a:a.sum(min_count=1)}).reset_index()
+    return z.resample('MS').agg({'판매수량':lambda a:a.sum(min_count=1),'매출액':lambda a:a.sum(min_count=1)}).reset_index()
+
+def available_trend_units(df:pd.DataFrame):
+    days=int((df['날짜'].max()-df['날짜'].min()).days+1)
+    opts=['일별']
+    if days>=14:opts.append('주별')
+    if days>=60:opts.append('월별')
+    default='월별' if days>=180 else ('주별' if days>=14 else '일별')
+    return opts,default
+
+
+def allocate_preparation(predicted: pd.DataFrame, reserve_pct: int) -> pd.DataFrame:
+    """Allocate the global safety buffer across menus without excess rounding.
+
+    Per-day rounded target == ceil(sum(predicted counts) * (1 + pct / 100)).
+    The additional portions go to menus in proportion to expected demand.
+    """
+    result=[]
+    for _, group in predicted.groupby('날짜', sort=True):
+        z=group.copy().reset_index(drop=True)
+        qty=z['예상판매량'].clip(lower=0).astype(int)
+        total=int(qty.sum())
+        extra=max(0, math.ceil(total * reserve_pct / 100))
+        additions=[0]*len(z)
+        if total>0 and extra:
+            quotas=[extra * int(q) / total for q in qty]
+            additions=[math.floor(q) for q in quotas]
+            remainder=extra-sum(additions)
+            order=sorted(range(len(z)),
+                         key=lambda i:(-(quotas[i]-additions[i]), -int(qty.iloc[i]), str(z.loc[i,'메뉴명'])))
+            for i in order[:remainder]: additions[i]+=1
+        z['추천준비량']=[int(q)+additions[i] for i,q in enumerate(qty)]
+        result.append(z)
+    return pd.concat(result, ignore_index=True) if result else predicted.copy()
+
+
+def amount_short(value, is_revenue=True):
+    """Compact, unambiguous Plotly label for a narrow 7-day chart."""
+    if pd.isna(value):return ''
+    value=float(value)
+    # The Kaggle educational dataset does not establish a won denomination.
+    if is_revenue and st.session_state.source and '매장 파일' in st.session_state.source:
+        return f'{value/10000:,.0f}만' if abs(value)>=10000 else f'{value:,.0f}'
+    if abs(value)>=1_000_000:return f'{value/1_000_000:.1f}M'
+    if abs(value)>=10_000:return f'{value/1000:.0f}k'
+    if abs(value)>=1000:return f'{value/1000:.1f}k'
+    return f'{value:,.0f}'
+
+
+def growth_display(current: int, comparison):
+    """Change against previous day's actual if present, else not available."""
+    if pd.isna(comparison):return '—'
+    before=int(comparison)
+    if before==0:
+        return '전일 0개' if current>0 else '변화 없음'
+    change=(current-before)/before*100
+    if change>0.05:return f'▲ +{change:.1f}%'
+    if change< -0.05:return f'▼ {change:.1f}%'
+    return '＝ 0.0%'
+
+
+def forecast_rank_card(day_df: pd.DataFrame):
+    """Five rows: rose best-seller and graded lavender for other four."""
+    top=day_df.sort_values(['예상판매량','메뉴명'],ascending=[False,True]).head(5)
+    largest=max(1,int(top['예상판매량'].max())) if not top.empty else 1
+    swatches=['#E752A6','#7951CD','#936BE0','#B198EB','#CEC1F3']
+    lines=[]
+    for number,(_,row) in enumerate(top.iterrows(),1):
+        val=int(row['예상판매량']); ratio=100*val/largest
+        name=html.escape(str(row['메뉴명']),quote=True)
+        badge='★' if number==1 else str(number)
+        style='best' if number==1 else ''
+        lines.append(f'<div class="rank-row"><span class="rank-badge {style}">{badge}</span>'
+                     f'<span class="rank-name" title="{name}">{name}</span>'
+                     f'<span class="rank-bar-track"><span class="rank-bar-fill" '
+                     f'style="display:block;width:{ratio:.1f}%;background:{swatches[number-1]}"></span></span>'
+                     f'<span class="rank-number">{val:,}개</span></div>')
+    return ('<div class="rank-card"><div class="rank-title">🏆 예상 판매량 TOP 5</div>'
+            '<div class="rank-sub">예측 수량 기준 · 1위 핑크 강조</div>'
+            +''.join(lines)+'</div>')
+
 def data_status(df):
-    left,right=st.columns([3,1])
-    with left:
-        st.markdown(f"<div class='gradient-note'>✅ <b>{st.session_state.source}</b> · {df['날짜'].min():%Y.%m.%d} ~ {df['날짜'].max():%Y.%m.%d} · 메뉴 {df['메뉴명'].nunique()}종</div>",unsafe_allow_html=True)
-    with right:
-        if st.button('↩ 다른 데이터 사용',use_container_width=True):
-            st.session_state.data=None;st.session_state.forecast=None;st.session_state.page='🏠 홈';st.rerun()
+    # Context only; the sidebar already provides navigation, and the home page
+    # is always the place to load a different file or restart the public demo.
+    st.markdown(
+        f"<div class='gradient-note'>✅ <b>{html.escape(str(st.session_state.source))}</b> · "
+        f"{df['날짜'].min():%Y.%m.%d} ~ {df['날짜'].max():%Y.%m.%d} · "
+        f"메뉴 {df['메뉴명'].nunique()}종</div>", unsafe_allow_html=True
+    )
 
 def no_data():
     st.info('먼저 홈에서 판매 데이터를 업로드하거나 Kaggle 공개 데이터로 체험해 주세요.')
@@ -215,54 +339,48 @@ def no_data():
 
 if st.session_state.page=='🏠 홈':
     hero()
+    if st.session_state.data is not None:
+        # Keep the upload/demo choices visible even after data has been loaded.
+        # No secondary landing page and no navigation-button duplicates.
+        data_status(store_data())
+    st.markdown('<div class="section-head">📂 판매 데이터 불러오기</div>',unsafe_allow_html=True)
+    left,right=st.columns([1,1],gap='large')
+    with left:
+        st.markdown('<div class="soft-panel"><div class="soft-heading">📤 매장 판매 데이터 업로드</div><div class="muted">실제 매장의 날짜별 판매 기록을 분석합니다. 삼계탕처럼 한 가지 메뉴만 판매해도 되고, 판매수량을 모르면 삶은 수량과 남은 수량으로 계산할 수도 있어요.</div><span class="chip">CSV · Excel</span></div>',unsafe_allow_html=True)
+        upload=st.file_uploader('판매 기록 파일',type=['csv','xlsx'],label_visibility='visible')
+        if upload is not None:
+            if st.button('이 데이터로 분석 시작',type='primary',use_container_width=True):
+                if set_data(read_upload(upload),'매장 파일 업로드'):
+                    st.session_state.page='📊 판매 현황 분석';st.rerun()
+        sample_file=Path(__file__).parent/'sample'/'매장_기록_입력양식.csv'
+        if sample_file.exists():
+            st.download_button('⬇ 매장 기록 입력양식 다운로드',data=sample_file.read_bytes(),file_name='매장_기록_입력양식.csv',mime='text/csv',use_container_width=True)
+    with right:
+        st.markdown('<div class="soft-panel"><div class="soft-heading">🧪 Kaggle 공개 데이터 체험</div><div class="muted">다양한 메뉴의 주문·매출 기록으로 분석 기능을 살펴봅니다. 선택한 공개 데이터에는 일부 결측값과 오류가 포함되어 있어 전처리 후 분석합니다.</div><span class="chip">Restaurant Sales · Dirty Data</span></div>',unsafe_allow_html=True)
+        if st.button('Kaggle 데이터로 체험 시작',type='primary',use_container_width=True):
+            try:
+                with st.spinner('공개 데이터 불러오고 정제하는 중...'):
+                    raw=get_kaggle()
+                    if set_data(raw,'Kaggle 음식점 공개 예시'):
+                        st.session_state.page='📊 판매 현황 분석';st.rerun()
+            except Exception as e:
+                st.error('공개 데이터 자동 불러오기에 실패했어요. 아래에서 Kaggle CSV를 직접 업로드해 주세요.')
+                st.caption(f'네트워크 오류: {type(e).__name__}')
+        with st.expander('Kaggle 파일을 직접 업로드하려면'):
+            st.link_button('Kaggle 원본 데이터셋 열기',SOURCE_URL,use_container_width=True)
+            kaggle_upload=st.file_uploader('restaurant_sales_data.csv 선택',type=['csv'],key='kaggle_file')
+            if kaggle_upload is not None and st.button('선택한 Kaggle 파일 분석',use_container_width=True):
+                if set_data(read_upload(kaggle_upload),'Kaggle 음식점 공개 예시'):
+                    st.session_state.page='📊 판매 현황 분석';st.rerun()
     if st.session_state.data is None:
-        st.markdown('<div class="section-head">📂 판매 데이터 불러오기</div>',unsafe_allow_html=True)
-        left,right=st.columns([1,1],gap='large')
-        with left:
-            st.markdown('<div class="soft-panel"><div class="soft-heading">📤 매장 판매 데이터 업로드</div><div class="muted">실제 매장의 날짜별 판매 기록을 분석합니다. 삼계탕처럼 한 가지 메뉴만 판매해도 되고, 판매수량을 모르면 삶은 수량과 남은 수량으로 계산할 수도 있어요.</div><span class="chip">CSV · Excel</span></div>',unsafe_allow_html=True)
-            upload=st.file_uploader('판매 기록 파일',type=['csv','xlsx'],label_visibility='visible')
-            if upload is not None:
-                if st.button('이 데이터로 분석 시작',type='primary',use_container_width=True):
-                    if set_data(read_upload(upload),'매장 파일 업로드'):
-                        st.session_state.page='📊 판매 현황 분석';st.rerun()
-            sample_file=Path(__file__).parent/'sample'/'매장_기록_입력양식.csv'
-            if sample_file.exists():
-                st.download_button('⬇ 매장 기록 입력양식 다운로드',data=sample_file.read_bytes(),file_name='매장_기록_입력양식.csv',mime='text/csv',use_container_width=True)
-        with right:
-            st.markdown('<div class="soft-panel"><div class="soft-heading">🧪 Kaggle 공개 데이터 체험</div><div class="muted">다양한 메뉴의 주문·매출 기록으로 앱을 시험합니다. 선택한 공개 데이터에는 일부 결측값과 오류가 포함되어 있어 전처리 후 분석합니다.</div><span class="chip">Restaurant Sales · Dirty Data</span></div>',unsafe_allow_html=True)
-            if st.button('Kaggle 데이터로 체험 시작',type='primary',use_container_width=True):
-                try:
-                    with st.spinner('공개 데이터 불러오고 정제하는 중...'):
-                        raw=get_kaggle()
-                        if set_data(raw,'Kaggle 음식점 공개 예시'):
-                            st.session_state.page='📊 판매 현황 분석';st.rerun()
-                except Exception as e:
-                    st.error('공개 데이터 자동 불러오기에 실패했어요. 아래에서 Kaggle CSV를 직접 업로드해 주세요.')
-                    st.caption(f'네트워크 오류: {type(e).__name__}')
-            with st.expander('Kaggle 파일을 직접 업로드하려면'):
-                st.link_button('Kaggle 원본 데이터셋 열기',SOURCE_URL,use_container_width=True)
-                kaggle_upload=st.file_uploader('restaurant_sales_data.csv 선택',type=['csv'],key='kaggle_file')
-                if kaggle_upload is not None and st.button('선택한 Kaggle 파일 분석',use_container_width=True):
-                    if set_data(read_upload(kaggle_upload),'Kaggle 음식점 공개 예시'):
-                        st.session_state.page='📊 판매 현황 분석';st.rerun()
-        st.markdown('<div class="gradient-note">💡 데이터 업로드 전에는 매출 수치나 그래프를 표시하지 않습니다. 불러온 데이터로 판매 현황을 확인하고, <b>AI 수요 예측</b>에서 다음 날 예상 판매량을 계산할 수 있어요.</div>',unsafe_allow_html=True)
-    else:
-        df=store_data();data_status(df)
-        st.markdown('### 분석을 어디서부터 시작할까요?')
-        one,two,three=st.columns(3,gap='medium')
-        for col,label,page,caption in [
-            (one,'📊 판매 현황','📊 판매 현황 분석','주간 매출·요일별 평균 매출'),
-            (two,'🍽️ 메뉴 분석','🍽️ 메뉴 분석','판매 TOP 5·메뉴별 매출'),
-            (three,'✨ AI 수요 예측','✨ AI 수요 예측','내일 필요한 준비 수량')]:
-            with col:
-                st.markdown(f'<div class="soft-panel"><div class="soft-heading">{label}</div><div class="muted">{caption}</div></div>',unsafe_allow_html=True)
-                if st.button('이동하기',key=page,use_container_width=True):st.session_state.page=page;st.rerun()
+        st.markdown('<div class="gradient-note">💡 데이터 업로드 전에는 매출 수치나 그래프를 표시하지 않습니다. 데이터를 불러오면 왼쪽 메뉴에서 <b>판매 현황 분석·메뉴 분석·AI 수요 예측·운영 계획</b>을 확인할 수 있어요.</div>',unsafe_allow_html=True)
 
 elif st.session_state.page=='📊 판매 현황 분석':
     hero('판매 현황 분석','주간 매출과 요일별 차이, 인기 메뉴를 한눈에 확인하세요.')
     if st.session_state.data is None: no_data()
     else:
-        df=store_data();data_status(df)
+        full_df=store_data();data_status(full_df)
+        df=analysis_period_ui(full_df, 'period_sales')
         has_revenue=bool(df['매출액'].notna().any())
         daily=daily_summary(df)
         total_revenue=df['매출액'].sum(min_count=1)
@@ -278,19 +396,22 @@ elif st.session_state.page=='📊 판매 현황 분석':
         col_trend,col_weekday,col_rank=st.columns([1.05,1.0,1.05],gap='medium')
         with col_trend:
             with st.container(border=True):
-                st.markdown('#### 📈 주간 매출 추이' if has_revenue else '#### 📈 주간 판매량 추이')
-                view=st.selectbox('조회 기간',['최근 8주','최근 12주','전체 기간'],key='sales_range',label_visibility='collapsed')
+                st.markdown('#### 📈 매출 추이' if has_revenue else '#### 📈 판매량 추이')
+                units,recommended=available_trend_units(df)
+                selected_unit=st.selectbox('추이 표시 단위',units,index=units.index(recommended),
+                                          key='trend_unit',help='기록 기간이 길수록 주별·월별로 묶어서 볼 수 있습니다.')
+                selected=trend_summary(df,selected_unit)
                 w=weekly_revenue(df)
-                selected=w.tail(8) if view=='최근 8주' else w.tail(12) if view=='최근 12주' else w
                 measure='매출액' if has_revenue else '판매수량'
                 fig=go.Figure()
-                fig.add_trace(go.Scatter(x=selected['날짜'],y=selected[measure],mode='lines+markers',line=dict(color='#609DEA',width=3),marker=dict(color='#609DEA',size=7),fill='tozeroy',fillcolor='rgba(130,193,252,.16)',hovertemplate='%{x|%m/%d}<br>%{y:,.0f}<extra></extra>'))
+                fig.add_trace(go.Scatter(x=selected['날짜'],y=selected[measure],mode='lines+markers',connectgaps=False,line=dict(color='#609DEA',width=3),marker=dict(color='#609DEA',size=7),fill='tozeroy',fillcolor='rgba(130,193,252,.16)',hovertemplate='%{x|%Y/%m/%d}<br>%{y:,.0f}<extra></extra>'))
                 fig.update_layout(height=270,margin=dict(l=12,r=12,t=14,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',font=dict(color='#504466',size=11),showlegend=False)
-                fig.update_xaxes(tickformat='%m/%d',showgrid=False,title=None,tickfont=dict(size=10))
+                fig.update_xaxes(tickformat='%Y.%m' if selected_unit=='월별' else '%m/%d',showgrid=False,title=None,tickfont=dict(size=10))
                 fig.update_yaxes(title=None,gridcolor='#F0ECF7',zeroline=False,tickfont=dict(size=10))
                 st.plotly_chart(fig,use_container_width=True,config={'displayModeBar':False})
+                st.caption('주별·월별 그래프의 양끝은 기간 중 일부 날짜만 포함할 수 있습니다.' if selected_unit!='일별' else '일별 그래프는 실제 판매 기록이 있는 날짜만 연결합니다.')
                 if 'Kaggle' in st.session_state.source and has_revenue:
-                    st.caption('매출액은 원본 데이터의 금액 단위로 표시됩니다.')
+                    st.caption('매출액은 Kaggle 원본 데이터의 금액 단위로 표시됩니다. 원화가 아닐 수 있습니다.')
         with col_weekday:
             with st.container(border=True):
                 st.markdown('#### 📊 요일별 평균 매출' if has_revenue else '#### 📊 요일별 평균 판매량')
@@ -302,13 +423,49 @@ elif st.session_state.page=='📊 판매 현황 분석':
                     wd=days.groupby('요일번호',as_index=False)['판매수량'].mean().set_index('요일번호').reindex(range(7)).reset_index()
                     wd['요일']=['월','화','수','목','금','토','일']
                     avgcol='판매수량'
-                avg_palette=['#91C6F7','#78B2F0','#A8C8F4','#B4A1EE','#C9A4E8','#EB89C7','#D59DDE']
+                weekday_dates = daily_summary(df)['날짜']
+                weekday_counts=weekday_dates.dt.weekday.value_counts()
+                if weekday_counts.max()<=1:
+                    st.caption('요일마다 관측이 최대 1일뿐입니다. 반복적인 요일 패턴이 아닌 해당 날짜의 매출로 해석하세요.')
+                elif (weekday_counts < 2).any():
+                    st.caption('일부 요일은 기록이 1일뿐이므로 요일별 평균을 비교할 때 주의하세요.')
+                # A lollipop chart stays legible even with seven near-identical weekday averages.
+                # Missing weekday values are omitted rather than treated as zero.
+                valid_weekdays=wd.dropna(subset=[avgcol]).copy()
                 chart=go.Figure()
-                chart.add_trace(go.Bar(x=wd['요일'],y=wd[avgcol],marker_color=avg_palette,hovertemplate='%{x}요일<br>%{y:,.0f}<extra></extra>'))
-                chart.update_layout(height=320,margin=dict(l=12,r=9,t=26,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',font=dict(color='#504466',size=11),showlegend=False)
-                chart.update_xaxes(title=None,showgrid=False,tickfont=dict(size=11))
-                chart.update_yaxes(title=None,gridcolor='#F0ECF7',zeroline=False,tickfont=dict(size=10))
-                st.plotly_chart(chart,use_container_width=True,config={'displayModeBar':False})
+                if valid_weekdays.empty:
+                    st.info('요일별 비교에 사용할 기록이 없습니다.')
+                else:
+                    top_val=float(valid_weekdays[avgcol].max())
+                    peak=valid_weekdays.sort_values([avgcol,'요일'],ascending=[False,True]).iloc[0]['요일']
+                    ordered_days=['월','화','수','목','금','토','일']
+                    colors={d:('#ED59A9' if d==peak else '#A88BE5') for d in ordered_days}
+                    for _,entry in valid_weekdays.iterrows():
+                        day=entry['요일'];val=float(entry[avgcol]);color=colors[day]
+                        chart.add_trace(go.Scatter(x=[day,day],y=[0,val],mode='lines',
+                            line=dict(color=color,width=3.5),hoverinfo='skip',showlegend=False))
+                    chart.add_trace(go.Scatter(
+                        x=valid_weekdays['요일'],y=valid_weekdays[avgcol],
+                        mode='markers+text',
+                        marker=dict(size=15,color=[colors[d] for d in valid_weekdays['요일']],
+                                    line=dict(color='white',width=2)),
+                        text=[amount_short(v,has_revenue) for v in valid_weekdays[avgcol]],
+                        textposition='top center',
+                        textfont=dict(size=11,color='#3C2A63',family='Arial'),
+                        customdata=valid_weekdays['요일']+'요일',
+                        hovertemplate='%{customdata}<br>%{y:,.0f}<extra></extra>',
+                        showlegend=False))
+                    ymax=max(1,top_val)*1.22
+                    chart.update_layout(height=320,margin=dict(l=9,r=8,t=45,b=10),
+                        plot_bgcolor='#FFF',paper_bgcolor='#FFF',
+                        font=dict(color='#504466',size=11),showlegend=False)
+                    chart.update_xaxes(type='category',categoryorder='array',categoryarray=ordered_days,
+                        title=None,showgrid=False,showline=True,linecolor='#E9E3F7',
+                        tickfont=dict(size=11,color='#403354'))
+                    chart.update_yaxes(title=None,range=[0,ymax],gridcolor='#F0ECF7',
+                        zeroline=False,tickfont=dict(size=10))
+                    st.plotly_chart(chart,use_container_width=True,config={'displayModeBar':False})
+                    st.caption(f'💗 {peak}요일의 평균이 가장 높습니다. 원 위 숫자는 요일별 평균값입니다.')
         with col_rank:
             best=menu_summary(df).head(5)
             max_count=max(1,int(best['판매수량'].max())) if not best.empty else 1
@@ -323,15 +480,19 @@ elif st.session_state.page=='📊 판매 현황 분석':
             st.markdown(markup,unsafe_allow_html=True)
         st.markdown('<div class="dashboard-title">데이터에서 찾은 운영 포인트</div>',unsafe_allow_html=True)
         ins=st.columns(3,gap='small')
-        # Avoid interpreting an unfinished last week as a genuine sales decline.
-        completed = w[w['날짜']<=df['날짜'].max()]
-        if len(completed)>=2:
-            curr=completed.iloc[-1][measure];prev=completed.iloc[-2][measure]
-            if pd.notna(curr) and pd.notna(prev) and prev>0:
+        # Compare only completed weeks; missing-day gaps weaken the inference.
+        week_full = weekly_revenue(df)
+        week_complete = week_full[week_full['날짜']<=df['날짜'].max()]
+        first_week_end = pd.Timestamp(df['날짜'].min()) + pd.Timedelta(days=6-df['날짜'].min().weekday())
+        if pd.Timestamp(df['날짜'].min()).weekday()!=0:
+            week_complete=week_complete[week_complete['날짜']>first_week_end]
+        if len(week_complete)>=2:
+            prev,curr=week_complete.iloc[-2][measure],week_complete.iloc[-1][measure]
+            if pd.notna(prev) and pd.notna(curr) and prev>0:
                 pct=(curr-prev)/prev*100
-                trendtext=f'최근 완료 주 {"매출" if has_revenue else "판매량"}은 직전 완료 주 대비 {abs(pct):.1f}% {"증가" if pct>=0 else "감소"}했습니다. 변화가 일시적인지 다음 주에도 확인해 보세요.'
-            else:trendtext='완료된 주의 자료가 충분하지 않습니다. 추세를 보려면 여러 주의 기록을 확보해 보세요.'
-        else:trendtext='주간 흐름을 비교하려면 완료된 2주 이상의 판매 기록이 필요합니다.'
+                trendtext=f'기록이 있는 최근 두 완료 주의 {"매출" if has_revenue else "판매량"} 합계가 {abs(pct):.1f}% {"증가" if pct>=0 else "감소"}했습니다. 휴무·누락과 영업일 수를 확인한 뒤 운영 계획에 반영하세요.'
+            else: trendtext='비교할 두 주의 매출 기록이 부족합니다.'
+        else: trendtext='두 번 이상의 완료된 주간 기록이 없어 주간 증감을 판단하기 어렵습니다.'
         with ins[0]:st.markdown(f'<div class="insight-card blue"><h4>📈 최근 매출 흐름</h4><p>{html.escape(trendtext)}</p></div>',unsafe_allow_html=True)
         valid_days=wd.dropna(subset=[avgcol])
         if not valid_days.empty:
@@ -344,7 +505,7 @@ elif st.session_state.page=='📊 판매 현황 분석':
             toptext=f'{first["메뉴명"]}이(가) {int(first["판매수량"]):,}개로 판매량 1위입니다. 이 메뉴의 재료 재고를 우선 확인해 보세요.'
         else:toptext='데이터를 불러오면 인기 메뉴와 운영 참고 사항이 나타납니다.'
         with ins[2]:st.markdown(f'<div class="insight-card"><h4>🍽️ 인기 메뉴 관리</h4><p>{html.escape(toptext)}</p></div>',unsafe_allow_html=True)
-        st.caption('운영 코멘트는 현재 데이터를 바탕으로 한 참고 정보입니다. 재고, 휴무일, 품절 여부 등을 함께 검토해 결정하세요.')
+        st.caption('운영 코멘트는 선택한 조회 기간의 기록을 바탕으로 합니다. 휴무·누락일이 있으면 수치가 왜곡될 수 있으므로 재고·품절 여부와 함께 판단하세요.')
         stats=st.session_state.quality
         with st.expander('데이터 전처리 확인'):
             st.write(f"원본 {stats['원본행']:,}건 중 {stats['유효행']:,}건 분석에 사용 · 날짜/메뉴/수량 오류 등으로 {stats['제외행']:,}건 제외 · 수량 복원 {stats['수량복원행']:,}건")
@@ -354,7 +515,8 @@ elif st.session_state.page=='🍽️ 메뉴 분석':
     hero('메뉴 분석','어떤 메뉴가 많이 팔리고, 매출에 기여하는지 확인해 보세요.')
     if st.session_state.data is None:no_data()
     else:
-        df=store_data();data_status(df)
+        full_df=store_data();data_status(full_df)
+        df=analysis_period_ui(full_df, 'period_menu')
         x=menu_summary(df)
         options=['판매수량','매출액'] if df['매출액'].notna().any() else ['판매수량']
         mode=st.segmented_control('비교 기준',options,default=options[0]) or options[0]
@@ -374,14 +536,19 @@ elif st.session_state.page=='🍽️ 메뉴 분석':
         st.caption('판매량 기준 TOP 5와 매출액 기준 TOP 5는 다를 수 있습니다. 음식을 준비할 때는 판매량을, 매출 기여도를 볼 때는 매출액을 참고하세요.')
 
 elif st.session_state.page=='✨ AI 수요 예측':
-    hero('AI 수요 예측','기록에 있는 각 메뉴의 내일 판매량을 추정하고, 검증 오차를 함께 확인합니다.')
+    hero('AI 수요 예측','마지막 판매 기록 다음 날부터의 메뉴별 수요를 예측합니다.')
     if st.session_state.data is None:no_data()
     else:
         df=store_data();data_status(df)
+        st.caption('예측은 판매 현황에서 선택한 조회 기간과 무관하게 현재 불러온 전체 매장 기록을 사용합니다.')
         st.markdown('### ✨ 다음 날 수요 예측')
-        st.markdown('<div class="gradient-note">예측 모델은 <b>현재 불러온 음식점 자료만</b> 학습합니다. Kaggle 모델을 실제 매장에 그대로 적용하지 않아요. 날짜별 기록이 짧을 때는 검증 가능한 기본 예측을 사용합니다.</div>',unsafe_allow_html=True)
+        last_record = pd.Timestamp(df['날짜'].max()).normalize()
+        today_kr = pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize()
+        if (today_kr-last_record).days>2:
+            st.warning(f'마지막 판매 기록일은 {last_record:%Y.%m.%d}입니다. 이번 예측은 그 다음 날부터 시작하며, 오늘을 기준으로 한 내일 예측은 아닙니다. 최근 판매 자료를 추가하면 예측 기준일도 업데이트됩니다.')
+        st.markdown('<div class="gradient-note">예측 모델은 <b>현재 불러온 음식점 자료만</b> 학습합니다. Kaggle 모델을 실제 매장에 그대로 적용하지 않습니다. <b>예측 시작일은 업로드한 마지막 기록의 다음 날</b>이며, 학습 기록이 짧으면 정교한 AI 예측이 제한됩니다.</div>',unsafe_allow_html=True)
         a,b=st.columns([1,1])
-        with a: period=st.select_slider('예측 기간',options=[1,2,3,4,5,6,7],value=1,format_func=lambda n:'내일 1일' if n==1 else f'향후 {n}일')
+        with a: period=st.select_slider('예측 기간',options=[1,2,3,4,5,6,7],value=1,format_func=lambda n:'마지막 기록 다음 날(1일)' if n==1 else f'마지막 기록 이후 {n}일')
         with b: reserve=st.slider('준비 여유율',0,30,10,5,help='AI 예측 판매량에 추가로 준비할 비율입니다. AI가 예측한 비율이 아니라 사용자가 정하는 운영 기준입니다.')
         if st.button('✨ 수요 예측 실행',type='primary',use_container_width=True):
             try:
@@ -391,31 +558,109 @@ elif st.session_state.page=='✨ AI 수요 예측':
         record=st.session_state.forecast
         if record and (record[2],record[3])==(st.session_state.store,st.session_state.source):
             result,old_reserve,_,_=record
+            if reserve!=old_reserve:
+                st.session_state.forecast=(result,reserve,st.session_state.store,st.session_state.source)
+            preds=allocate_preparation(result.daily,reserve)
             st.success('예측 완료 · 사용 방식: '+result.chosen)
-            preds=result.daily.copy()
-            preds['추천준비량']=(preds['예상판매량']*(1+reserve/100)).apply(math.ceil).astype(int)
-            choose_date=preds['날짜'].min()
-            today=preds[preds['날짜']==choose_date].sort_values('예상판매량',ascending=False)
-            st.markdown(f'### 📅 {choose_date:%Y년 %m월 %d일} 예상 수요')
-            c1,c2,c3=st.columns(3)
-            c1.metric('전체 예상 판매량',f"{today['예상판매량'].sum():,}개")
-            c2.metric('전체 추천 준비 수량',f"{today['추천준비량'].sum():,}개")
-            c3.metric('적용한 준비 여유율',f'{reserve}%')
-            if len(today)>0:
-                fig=px.bar(today.head(15).iloc[::-1],x='예상판매량',y='메뉴명',orientation='h',text='예상판매량')
-                fig.update_traces(marker_color=['#C5B0F3' if i % 2 else '#9DCDF6' for i in range(len(today.head(15)))])
-                fig.update_layout(height=max(250,min(630,105+29*len(today))),margin=dict(l=8,r=60,t=15,b=10),plot_bgcolor='#FFF',paper_bgcolor='#FFF',yaxis_title='')
-                st.plotly_chart(fig,use_container_width=True)
-            st.dataframe(preds,hide_index=True,use_container_width=True)
+            all_dates=sorted(pd.to_datetime(preds['날짜']).unique())
+            chosen_day=st.selectbox('결과를 확인할 날짜',all_dates,
+                format_func=lambda d:f"{pd.Timestamp(d):%Y년 %m월 %d일} ({['월','화','수','목','금','토','일'][pd.Timestamp(d).weekday()]})",
+                key='forecast_day')
+            chosen_day=pd.Timestamp(chosen_day)
+            today=preds[pd.to_datetime(preds['날짜'])==chosen_day].copy().sort_values(
+                ['예상판매량','메뉴명'],ascending=[False,True])
+            st.markdown(f'### 📅 {chosen_day:%Y년 %m월 %d일} 예상 수요')
+            c1,c2,c3=st.columns(3,gap='small')
+            with c1:
+                st.markdown(f'<div class="stat-card stat-pink"><div class="stat-label">전체 예상 판매량</div>'
+                    f'<div class="stat-value">{int(today["예상판매량"].sum()):,}개</div>'
+                    '<div class="stat-sub">선택한 날짜 예측 합계</div></div>',unsafe_allow_html=True)
+            with c2:
+                st.markdown(f'<div class="stat-card stat-blue"><div class="stat-label">추천 준비 수량</div>'
+                    f'<div class="stat-value">{int(today["추천준비량"].sum()):,}개</div>'
+                    f'<div class="stat-sub">전체 여유율 {reserve}%를 메뉴별 배분</div></div>',unsafe_allow_html=True)
+            with c3:
+                st.markdown(f'<div class="stat-card stat-purple"><div class="stat-label">예측 메뉴 수</div>'
+                    f'<div class="stat-value">{today["메뉴명"].nunique():,}종</div>'
+                    '<div class="stat-sub">전체 메뉴를 오른쪽 결과표에서 확인</div></div>',unsafe_allow_html=True)
+
+            forecast_cols=st.columns([1,1.22],gap='medium')
+            with forecast_cols[0]:
+                st.markdown(forecast_rank_card(today),unsafe_allow_html=True)
+            with forecast_cols[1]:
+                st.markdown('<div class="dashboard-title">📋 전체 메뉴별 예측 결과</div>',unsafe_allow_html=True)
+                yesterday=chosen_day-pd.Timedelta(days=1)
+                if yesterday<=last_record:
+                    previous_day=df[df['날짜']==yesterday]
+                    if not previous_day.empty:
+                        previous=previous_day.groupby('메뉴명')['판매수량'].sum()
+                        previous_kind='전일 실제 판매량'
+                        st.caption('증감률은 직전 날짜의 **실제 판매량 대비 예측 판매량**입니다. 요일 차이를 고려해 해석하세요.')
+                    else:
+                        previous=pd.Series(dtype=float)
+                        previous_kind='전일 실제 판매량'
+                        st.caption('직전 날짜에 판매 기록이 없어 전일 대비 증감률을 계산하지 않았습니다.')
+                else:
+                    previous=preds[pd.to_datetime(preds['날짜'])==yesterday].set_index('메뉴명')['예상판매량']
+                    previous_kind='전일 예상 판매량'
+                    st.caption('둘째 날 이후는 **전날 예측값 대비 변화율**입니다. 전일 실적이 아닙니다.')
+                view=today[['메뉴명','예상판매량','추천준비량']].copy()
+                view[previous_kind]=view['메뉴명'].map(previous)
+                view['증감률']=[growth_display(int(v),p) for v,p in
+                               zip(view['예상판매량'],view[previous_kind])]
+                view=view.rename(columns={'메뉴명':'메뉴','예상판매량':'예상 판매량','추천준비량':'추천 준비량'})
+                view[previous_kind]=view[previous_kind].map(lambda n:f'{int(n):,}개' if pd.notna(n) else '—')
+                view['예상 판매량']=view['예상 판매량'].map(lambda n:f'{int(n):,}개')
+                view['추천 준비량']=view['추천 준비량'].map(lambda n:f'{int(n):,}개')
+                view=view[['메뉴','예상 판매량',previous_kind,'증감률','추천 준비량']]
+                # Colored change arrows remain legible in the sortable Streamlit table.
+                try:
+                    style=view.style.map(
+                        lambda v:'color: #D93E94; font-weight: bold' if str(v).startswith('▲')
+                            else ('color: #427DC8; font-weight: bold' if str(v).startswith('▼')
+                                else ''),subset=['증감률'])
+                    st.dataframe(style,hide_index=True,use_container_width=True,
+                                 height=min(480,48+36*len(view)))
+                except Exception:
+                    st.dataframe(view,hide_index=True,use_container_width=True,
+                                 height=min(480,48+36*len(view)))
+                st.caption('수량이 0인 메뉴의 증감률은 계산하지 않습니다. 판매 기록이 없는 날짜는 0개로 간주하지 않습니다.')
+
+            st.markdown('<div class="dashboard-title">💡 AI 운영 제안</div>',unsafe_allow_html=True)
+            if not today.empty:
+                top=today.iloc[0]
+                total_pred=int(today['예상판매량'].sum())
+                total_prep=int(today['추천준비량'].sum())
+                words=[f'{top["메뉴명"]}의 예상 수요가 {int(top["예상판매량"]):,}개로 가장 높습니다. '
+                       f'추천 준비 수량 {int(top["추천준비량"]):,}개를 우선 확인하세요.',
+                       f'전체 예상 판매량은 {total_pred:,}개이며, 선택한 여유율 {reserve}%를 반영하면 '
+                       f'{total_prep:,}개를 준비하는 계획입니다. 실제 재고와 재료 사정을 함께 확인하세요.']
+                if previous_kind=='전일 실제 판매량' and not previous.empty:
+                    day_actual=int(previous.sum())
+                    if day_actual>0:
+                        change=(total_pred-day_actual)/day_actual*100
+                        words.append(f'전체 예상 판매량은 직전 기록일의 실제 판매량 {day_actual:,}개에 비해 '
+                                     f'{abs(change):.1f}% {"높습니다" if change>=0 else "낮습니다"}. '
+                                     '요일·휴무·품절 차이가 있으므로 이 수치만으로 증감을 단정하지 마세요.')
+                for i,txt in enumerate(words):
+                    style=['pink','blue',''][i%3]
+                    st.markdown(f'<div class="insight-card {style}"><h4>{["🍽️ 주요 메뉴","📦 준비 수량","📅 전일과의 비교"][i]}</h4>'
+                                f'<p>{html.escape(txt)}</p></div>',unsafe_allow_html=True)
+            st.caption('예측값은 실제 판매량을 보장하지 않습니다. 일부 날짜에 품절·휴무·기록 누락이 있으면 수요가 왜곡될 수 있습니다.')
             st.markdown('#### 모델 검증')
-            st.dataframe(result.scores,hide_index=True,use_container_width=True)
+            if not result.scores.empty and result.scores['MAE'].notna().any():
+                st.dataframe(result.scores,hide_index=True,use_container_width=True)
+            else:
+                st.caption('검증할 관측 기간이 충분하지 않아 예측 오차를 계산하지 않았습니다.')
             st.caption(result.note)
             if df['품절여부'].any() or df['준비수량'].notna().any():
                 st.warning('일부 날짜에 품절 기록이나 준비 수량이 있습니다. 품절된 날의 실제 수요는 판매량보다 많았을 수 있으므로 예측을 보수적으로 해석해 주세요.')
+            with st.expander('선택한 모든 예측 날짜의 메뉴별 수량 확인'):
+                st.dataframe(preds,hide_index=True,use_container_width=True)
             csv=preds.to_csv(index=False).encode('utf-8-sig')
             st.download_button('⬇ 메뉴별 준비 수량 CSV 다운로드',csv,'메뉴인사이트_준비계획.csv','text/csv',use_container_width=True)
         else:
-            st.info('예측 실행을 누르면 매장 기록에 맞춰 모델을 학습합니다. 다음 날 닭을 몇 마리 준비할지처럼 한 메뉴에 대한 예측도 가능합니다.')
+            st.info('예측 실행을 누르면 업로드한 기록을 기준으로 수요를 추정합니다. 실제 내일의 준비 수량을 계산하려면 전날까지의 최신 기록이 필요합니다.')
 
 elif st.session_state.page=='📅 운영 계획':
     hero('운영 계획','다음 날 준비할 음식 수량을 예측 결과와 비교해 계획을 세워보세요.')
@@ -430,8 +675,7 @@ elif st.session_state.page=='📅 운영 계획':
             st.warning('매장 또는 데이터가 바뀌었습니다. AI 수요 예측에서 다시 실행해 주세요.')
         else:
             result,reserve,_,_=record
-            future=result.daily.copy()
-            future['추천준비량']=(future['예상판매량']*(1+reserve/100)).apply(math.ceil).astype(int)
+            future=allocate_preparation(result.daily,reserve)
             st.markdown(f'<div class="gradient-note">예상 판매량에 <b>준비 여유율 {reserve}%</b>를 더해 준비량을 계산했습니다. 재료 소요량·재고·폐기비용까지 최적화한 결과는 아닙니다.</div>',unsafe_allow_html=True)
             st.dataframe(future,hide_index=True,use_container_width=True)
             st.download_button('⬇ 운영 계획표 내려받기',future.to_csv(index=False).encode('utf-8-sig'),file_name='운영계획표.csv',mime='text/csv',type='primary')
@@ -440,8 +684,8 @@ else:
     hero('이용 안내','데이터 준비부터 매출 분석, 수요 예측까지')
     for name,desc in [
         ('📁 데이터 준비','필수 열은 날짜, 메뉴명과 판매수량입니다. 판매수량이 없으면 준비수량(삶은수량)·남은수량으로 계산할 수 있습니다. 판매단가 또는 매출액이 있으면 매출 분석도 가능합니다. 매장명과 품절여부는 선택 항목입니다.'),
-        ('📈 판매 현황 분석','기록을 불러오면 주간 매출 추이, 요일별 평균 매출, 메뉴별 판매 TOP 5를 확인할 수 있습니다.'),
-        ('✨ 다음 날 수요 예측','불러온 매장 데이터만을 사용해 다음 날 메뉴별 판매량을 예측하며, 데이터가 충분할 때 랜덤포레스트와 요일별 평균을 시간순으로 비교합니다.'),
+        ('📈 판매 현황 분석','선택한 기간에 따라 일별·주별·월별 매출 추이와 요일별 평균 매출, 메뉴별 판매 TOP 5를 볼 수 있습니다. 기록이 7일뿐이면 일별 현황 중심으로 표시하며, 긴 데이터는 최근 7일·4주·3개월·1년·전체 기간 등으로 조회할 수 있습니다.'),
+        ('✨ 다음 날 수요 예측','전체 매장 기록이 14일 미만이면 예측하지 않습니다. 기록이 쌓이면 과거 같은 요일 판매량을 기준으로 예측하고, 충분히 촘촘한 장기 기록이 있을 때 랜덤포레스트와 비교합니다. 기준일은 마지막 판매 기록일입니다.'),
         ('📋 운영 계획','예상 판매량에 사용자가 선택한 여유율을 적용해 준비 수량을 계산하고 CSV 계획표를 내려받을 수 있습니다.'),
         ('⚠️ 해석 시 주의','가상·교육용 Kaggle 자료는 실제 사업체의 성과를 보장하지 않습니다. 품절된 날은 실제 수요를 과소평가할 수 있고, 매장 휴무/기록 누락이 있으면 예측 신뢰도가 낮아집니다.')]:
         st.markdown(f'<div class="soft-panel"><div class="soft-heading">{name}</div><div class="muted">{desc}</div></div>',unsafe_allow_html=True)
