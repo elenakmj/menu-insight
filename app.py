@@ -346,7 +346,7 @@ if st.session_state.page=='🏠 홈':
     st.markdown('<div class="section-head">📂 판매 데이터 불러오기</div>',unsafe_allow_html=True)
     left,right=st.columns([1,1],gap='large')
     with left:
-        st.markdown('<div class="soft-panel"><div class="soft-heading">📤 매장 판매 데이터 업로드</div><div class="muted">실제 매장의 날짜별 판매 기록을 분석합니다. 삼계탕처럼 한 가지 메뉴만 판매해도 되고, 판매수량을 모르면 삶은 수량과 남은 수량으로 계산할 수도 있어요.</div><span class="chip">CSV · Excel</span></div>',unsafe_allow_html=True)
+        st.markdown('<div class="soft-panel"><div class="soft-heading">📤 매장 판매 데이터 업로드</div><div class="muted">매장의 날짜별 판매 기록을 업로드하여 매출과 메뉴별 판매량을 분석합니다.</div><span class="chip">CSV · Excel</span></div>',unsafe_allow_html=True)
         upload=st.file_uploader('판매 기록 파일',type=['csv','xlsx'],label_visibility='visible')
         if upload is not None:
             if st.button('이 데이터로 분석 시작',type='primary',use_container_width=True):
@@ -683,7 +683,7 @@ elif st.session_state.page=='📅 운영 계획':
 else:
     hero('이용 안내','데이터 준비부터 매출 분석, 수요 예측까지')
     for name,desc in [
-        ('📁 데이터 준비','필수 열은 날짜, 메뉴명과 판매수량입니다. 판매수량이 없으면 준비수량(삶은수량)·남은수량으로 계산할 수 있습니다. 판매단가 또는 매출액이 있으면 매출 분석도 가능합니다. 매장명과 품절여부는 선택 항목입니다.'),
+        ('📁 데이터 준비','필수 열은 날짜, 메뉴명과 판매수량입니다. 판매수량이 없으면 준비수량과 남은수량으로 계산할 수 있습니다. 판매단가 또는 매출액이 있으면 매출 분석도 가능합니다. 매장명과 품절여부는 선택 항목입니다.'),
         ('📈 판매 현황 분석','선택한 기간에 따라 일별·주별·월별 매출 추이와 요일별 평균 매출, 메뉴별 판매 TOP 5를 볼 수 있습니다. 기록이 7일뿐이면 일별 현황 중심으로 표시하며, 긴 데이터는 최근 7일·4주·3개월·1년·전체 기간 등으로 조회할 수 있습니다.'),
         ('✨ 다음 날 수요 예측','기록일이 14일 이상이면 요일별 과거 평균으로 추정하고, 기록일 70일 이상이며 기간과 밀도가 충분하면 랜덤포레스트를 추가 학습해 최근 관측일의 검증 오차를 비교합니다. 중간에 기록이 없는 날은 0매출로 만들지 않습니다. 기준일은 마지막 판매 기록일입니다.'),
         ('📋 운영 계획','예상 판매량에 사용자가 선택한 여유율을 적용해 준비 수량을 계산하고 CSV 계획표를 내려받을 수 있습니다.'),
@@ -691,6 +691,6 @@ else:
         st.markdown(f'<div class="soft-panel"><div class="soft-heading">{name}</div><div class="muted">{desc}</div></div>',unsafe_allow_html=True)
     st.markdown('#### Kaggle 공개 데이터 출처')
     st.link_button('Restaurant Sales – Dirty Data for Cleaning Training',SOURCE_URL)
-    st.caption('해당 데이터셋은 데이터 정제 훈련용 자료입니다. 실제 삼계탕 가게의 데이터와 혼합하지 않고, 두 데이터는 각각 별도로 분석합니다.')
+    st.caption('해당 데이터셋은 데이터 정제 훈련용 자료입니다. 업로드한 매장 데이터와 Kaggle 예시 데이터는 각각 별도로 분석합니다.')
 
 st.caption('메뉴인사이트 | 예측 결과는 참고용입니다. 매장 자료 업로드 전 개인정보와 고객 식별 정보는 제외해 주세요.')
