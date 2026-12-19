@@ -117,136 +117,212 @@ def menu_summary(df:pd.DataFrame) -> pd.DataFrame:
     z['판매비중(%)'] = z['판매수량'] / max(1,z['판매수량'].sum()) * 100
     return z.sort_values('판매수량',ascending=False)
 
-def _feature(v:list[float],date,menu_idx:int) -> list[float]:
-    a=np.asarray(v,dtype=float)
-    same=np.array([a[-k] for k in (7,14,21,28) if len(a)>=k],dtype=float)
-    roll7=float(a[-7:].mean())
-    prev7=float(a[-14:-7].mean()) if len(a)>=14 else roll7
-    return [float(menu_idx), float(date.weekday()),float(date.month),float(date.dayofyear),
-            float(date.weekday()>=5),float(a[-1]),float(a[-7]),float(a[-14]),
-            roll7,float(a[-14:].mean()),float(same.mean()),roll7-prev7]
-
-def _rule(v:list[float]) -> float:
-    a=np.asarray(v,dtype=float)
-    same=[a[-k] for k in (7,14,21,28) if len(a)>=k]
-    return max(0,float(0.70*np.mean(same)+0.30*np.mean(a[-7:]))) if same else max(0,float(a[-7:].mean()))
-
 @dataclass
 class ForecastResult:
-    daily:pd.DataFrame
-    scores:pd.DataFrame
-    chosen:str
-    note:str
-    span_days:int
+    daily: pd.DataFrame
+    scores: pd.DataFrame
+    chosen: str
+    note: str
+    span_days: int
 
 
-def _observed_weekday_rule(history:pd.Series, when:pd.Timestamp) -> float:
-    """Baseline from recorded store-open dates only; unrecorded days are never zero-filled."""
-    history=history.dropna().sort_index().astype(float)
-    if history.empty:return 0.0
-    recent=history.iloc[-14:]
-    comparable=history[history.index.weekday==pd.Timestamp(when).weekday()].iloc[-4:]
-    base=float(recent.mean())
-    if len(comparable)>=2:
-        est=0.70*float(comparable.mean())+0.30*base
-    elif len(comparable)==1:
-        est=0.50*float(comparable.mean())+0.50*base
-    else:
-        est=base
-    return max(0.,est)
+def _weekday_baseline(history: pd.Series, target_date: pd.Timestamp) -> float:
+    """A simple, explainable forecast, using only genuinely recorded days.
 
-
-def predict(df:pd.DataFrame, days:int=7) -> ForecastResult:
-    """Forecast 1–7 days after the *last recorded date* using only this data.
-
-    Machine learning is used only for >=45 consecutive daily records; a
-    weekday baseline is used otherwise without treating absent dates as zero.
-    Scores, when available, use an ordered holdout of past observations.
+    Never infer zero sales from a missing calendar day; absence might mean
+    closure or an incomplete record.
     """
-    df=df.copy(); days=int(np.clip(days,1,7))
-    last=pd.Timestamp(df['날짜'].max()).normalize()
-    first=pd.Timestamp(df['날짜'].min()).normalize()
-    observed=pd.DatetimeIndex(sorted(pd.to_datetime(df['날짜']).unique()))
-    span=int((last-first).days+1)
-    if len(observed)<14 or span<14:
-        raise ValueError('예측에는 서로 다른 날짜의 판매 기록이 최소 14일 필요합니다. 6~8주 이상의 기록을 권장합니다.')
-    coverage=len(observed)/span
-    # A menu not listed on an observed sales day is treated as zero sales that
-    # day.  A whole missing day is never imputed, because it may be a closure.
-    panel=(df.groupby(['날짜','메뉴명'])['판매수량'].sum()
-             .unstack('메뉴명').reindex(observed).fillna(0))
-    menus=panel.columns.tolist()
-    scores=[]; chosen='요일별 과거 평균'; model=None
-
-    can_fit_ml=(span>=45 and len(observed)==span)
-    if can_fit_ml:
-        values=panel.to_numpy(dtype=float)
-        X=[]; y=[]; timestamps=[]; menu_ids=[]
-        for i in range(28,span):
-            for j in range(len(menus)):
-                X.append(_feature(values[:i,j].tolist(),observed[i],j))
-                y.append(values[i,j]);timestamps.append(i);menu_ids.append(j)
-        X=np.asarray(X,float);y=np.asarray(y,float);timestamps=np.asarray(timestamps,int)
-        holdout=max(7,min(21,span//5))
-        cut=span-holdout
-        train=timestamps<cut;test=~train
-        if bool(train.any()) and bool(test.any()):
-            rf=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,
-                                     random_state=42,n_jobs=-1)
-            rf.fit(X[train],y[train])
-            rf_pred=np.maximum(0,rf.predict(X[test]))
-            rule_pred=np.asarray([
-                _rule(values[:int(t),int(j)].tolist())
-                for t,j in zip(timestamps[test],np.asarray(menu_ids)[test])
-            ])
-            mae_rule=float(mean_absolute_error(y[test],rule_pred))
-            mae_rf=float(mean_absolute_error(y[test],rf_pred))
-            scores=[{'방식':'요일별 과거 평균(기준선)','MAE':round(mae_rule,2)},
-                    {'방식':'랜덤포레스트(머신러닝)','MAE':round(mae_rf,2)}]
-            if mae_rf<mae_rule:
-                model=RandomForestRegressor(n_estimators=70,min_samples_leaf=3,max_depth=13,
-                                            random_state=42,n_jobs=-1)
-                model.fit(X,y)
-                chosen='랜덤포레스트'
-            note='연속된 날짜의 판매 기록을 시간 순서로 나누어 최근 기간의 다음 날 예측 오차(MAE)를 비교했습니다. 미래 여러 날의 예측 오차는 이보다 클 수 있습니다.'
-        else:
-            can_fit_ml=False
-
-    if not can_fit_ml:
-        # Score the weekday baseline using a small ordered holdout only when
-        # there are enough *observed dates*.  Never fake a validation score.
-        test_days=max(5,min(14,len(observed)//5))
-        cut=max(14,len(observed)-test_days)
-        actual=[]; forecast=[]
-        for i in range(cut,len(observed)):
-            for menu in menus:
-                history=panel[menu].iloc[:i]
-                actual.append(float(panel[menu].iloc[i]))
-                forecast.append(_observed_weekday_rule(history,observed[i]))
-        scores=[{'방식':'요일별 과거 평균(기본)','MAE':round(float(mean_absolute_error(actual,forecast)),2) if actual else np.nan}]
-        note='자료가 짧거나 날짜가 연속적이지 않아 머신러닝 대신 기록된 영업일의 요일별 판매 패턴으로 추정했습니다. 6~8주 이상, 가급적 연속된 기록을 확보하면 검증에 도움이 됩니다.'
-
-    # Project forward; previously predicted days are used only for multi-day
-    # projections.  Unrecorded past dates never become zero or fake sales.
-    future=[]
-    if model is not None:
-        histories={m:panel[m].to_list() for m in menus}
+    hist = history.dropna().sort_index().astype(float)
+    if hist.empty:
+        return 0.0
+    recent = hist.iloc[-14:]
+    relevant = hist[hist.index.weekday == pd.Timestamp(target_date).weekday()].iloc[-4:]
+    short_mean = float(recent.mean())
+    if len(relevant) >= 2:
+        estimate = 0.7 * float(relevant.mean()) + 0.3 * short_mean
+    elif len(relevant) == 1:
+        estimate = 0.5 * float(relevant.iloc[-1]) + 0.5 * short_mean
     else:
-        histories={m:panel[m].copy() for m in menus}
-    for step in range(1,days+1):
-        when=last+pd.Timedelta(days=step)
-        for j,menu in enumerate(menus):
-            history=histories[menu]
-            if model is not None:
-                val=float(model.predict(np.asarray([_feature(history,when,j)]))[0])
-                history.append(max(0.,val))
+        estimate = short_mean
+    return max(0.0, estimate)
+
+
+def _ml_features(history: pd.Series, target_date: pd.Timestamp, menu_id: int, first_date: pd.Timestamp) -> list[float]:
+    """Calendar-aware, causal features from *observed* previous store days.
+
+    No calendar gap is silently filled with zero.  Lags refer to observed
+    selling days and weekday matches refer to actual calendar weekdays.
+    """
+    hist = history.dropna().sort_index().astype(float)
+    when = pd.Timestamp(target_date).normalize()
+    recent = hist.iloc[-7:].to_numpy(dtype=float)
+    recent14 = hist.iloc[-14:].to_numpy(dtype=float)
+    previous7 = hist.iloc[-14:-7].to_numpy(dtype=float)
+    recent28 = hist.iloc[-28:].to_numpy(dtype=float)
+    same = hist[hist.index.weekday == when.weekday()].iloc[-4:].to_numpy(dtype=float)
+    nearest = float(hist.iloc[-1])
+    roll7 = float(recent.mean())
+    roll14 = float(recent14.mean())
+    same_avg = float(same.mean()) if len(same) else roll14
+    same_last = float(same[-1]) if len(same) else roll14
+    day_gap = int((when - hist.index.max()).days)
+    dayofyear = when.dayofyear
+    return [
+        float(menu_id), float(when.weekday()), float(when.month),
+        float(when.day), float(when.weekday() >= 5),
+        float(np.sin(2 * np.pi * dayofyear / 365.25)),
+        float(np.cos(2 * np.pi * dayofyear / 365.25)),
+        float((when - first_date).days),
+        float(np.clip(day_gap, 0, 366)),
+        nearest, float(hist.iloc[-2]) if len(hist) > 1 else nearest,
+        roll7, roll14, float(recent28.mean()),
+        same_avg, same_last, float(len(same)),
+        roll7 - float(previous7.mean()) if len(previous7) else 0.0,
+        _weekday_baseline(hist, when),
+    ]
+
+
+def _wape(actual: np.ndarray, predicted: np.ndarray) -> float:
+    denominator = float(np.sum(np.abs(actual)))
+    if denominator <= 0:
+        return np.nan
+    return float(np.sum(np.abs(actual - predicted)) / denominator * 100)
+
+
+def predict(df: pd.DataFrame, days: int = 7) -> ForecastResult:
+    """Forecast after the last real date, using an honest ordered backtest.
+
+    A month of sales uses an interpretable weekday baseline. With enough
+    observed store days, compare a RandomForest against that baseline on
+    the most recent, completely held-out *observed dates*. Features for
+    each day depend only on earlier dates. Missing store-wide dates remain
+    unknown, not made-up zero-revenue days.
+    """
+    days = int(np.clip(days, 1, 7))
+    work = df.copy()
+    work['날짜'] = pd.to_datetime(work['날짜']).dt.normalize()
+    last = pd.Timestamp(work['날짜'].max()).normalize()
+    first = pd.Timestamp(work['날짜'].min()).normalize()
+    observed = pd.DatetimeIndex(sorted(work['날짜'].unique()))
+    span = int((last - first).days + 1)
+    n_obs = len(observed)
+    if n_obs < 14:
+        raise ValueError('수요 예측에는 판매 기록이 있는 날짜가 최소 14일 필요합니다. 가능하면 6~8주 이상을 확보해 주세요.')
+    coverage = n_obs / span
+    # No sale of a particular menu on an otherwise documented store day
+    # means 0 of that menu. A completely undocumented date remains absent.
+    panel = (work.groupby(['날짜', '메뉴명'])['판매수량'].sum()
+             .unstack('메뉴명').reindex(observed).fillna(0).astype(float))
+    menus = list(panel.columns)
+    first_recorded = pd.Timestamp(observed[0])
+    n_menus = len(menus)
+
+    # Rolling-origin, one-step holdout: evaluate on the latest observed dates.
+    # 1-year and 1-month datasets can then be compared on the same criterion,
+    # without assuming data are complete calendar-day sequences.
+    test_n = max(5, min(28, n_obs // 5))
+    test_start = n_obs - test_n
+    test_actual, test_baseline = [], []
+    for t in range(test_start, n_obs):
+        for menu in menus:
+            history = panel[menu].iloc[:t]
+            test_actual.append(float(panel[menu].iloc[t]))
+            test_baseline.append(_weekday_baseline(history, observed[t]))
+    test_actual = np.asarray(test_actual, dtype=float)
+    test_baseline = np.asarray(test_baseline, dtype=float)
+    scores = [{
+        '방식': '요일별 과거 평균(기준선)',
+        'MAE': round(float(mean_absolute_error(test_actual, test_baseline)), 2),
+        'WAPE(%)': round(_wape(test_actual, test_baseline), 2),
+        '검증일수': test_n,
+    }]
+    selected = '요일별 과거 평균'
+    fitted_model = None
+    test_rf = None
+
+    can_train_ml = (
+        n_obs >= 70 and span >= 90 and coverage >= 0.45
+        and n_menus <= 200 and test_start >= 49
+    )
+    if can_train_ml:
+        X, y, indexes = [], [], []
+        # Build features only from earlier *recorded selling days*.
+        for i in range(21, n_obs):
+            date = observed[i]
+            for menu_idx, menu in enumerate(menus):
+                X.append(_ml_features(panel[menu].iloc[:i], date, menu_idx, first_recorded))
+                y.append(float(panel[menu].iloc[i]))
+                indexes.append(i)
+        X = np.asarray(X, dtype=float)
+        y = np.asarray(y, dtype=float)
+        indexes = np.asarray(indexes, dtype=int)
+        train_mask = indexes < test_start
+        test_mask = ~train_mask
+        if train_mask.sum() and test_mask.sum():
+            model = RandomForestRegressor(
+                n_estimators=100, min_samples_leaf=3, max_depth=12,
+                random_state=42, n_jobs=-1,
+            )
+            model.fit(X[train_mask], y[train_mask])
+            test_rf = np.maximum(0.0, model.predict(X[test_mask]))
+            rf_mae = float(mean_absolute_error(y[test_mask], test_rf))
+            scores.append({
+                '방식': '랜덤포레스트(머신러닝)',
+                'MAE': round(rf_mae, 2),
+                'WAPE(%)': round(_wape(y[test_mask], test_rf), 2),
+                '검증일수': test_n,
+            })
+            # Only choose ML when it actually beats the simple rule on
+            # held-out days. Otherwise keep the stronger baseline.
+            baseline_mae = float(mean_absolute_error(test_actual, test_baseline))
+            if rf_mae < baseline_mae:
+                fitted_model = RandomForestRegressor(
+                    n_estimators=100, min_samples_leaf=3, max_depth=12,
+                    random_state=42, n_jobs=-1,
+                )
+                fitted_model.fit(X, y)
+                selected = '랜덤포레스트'
+
+    if can_train_ml:
+        note = (
+            f'날짜가 일부 빠져 있어도 기록된 영업일 {n_obs}일을 사용해 랜덤포레스트와 '
+            f'요일별 평균을 비교했습니다. 최근 {test_n}개 기록일을 시간순 검증에 사용했고, '
+            f'표의 MAE는 메뉴·일자별 평균 절대오차(개), WAPE는 검증 기간 실제 판매량 대비 총 절대오차 비율입니다. '
+            f'더 나은 방식으로 다음 날을 예측했습니다.'
+        )
+    else:
+        reason = '기록 날짜가 충분하지 않습니다' if n_obs < 70 else '날짜 간격 또는 기록 밀도가 불충분합니다'
+        note = (
+            f'{reason}. 머신러닝 학습 대신 실제 기록된 날의 요일별 과거 평균을 사용했습니다. '
+            f'최근 {test_n}개 기록일에 대한 1일 후 예측 오차만 검증했습니다.'
+        )
+
+    # Forecast after the *last recorded* day. Recursive multi-day forecasts
+    # use their own prior predictions, not missing-data zeros.
+    histories = {menu: panel[menu].copy() for menu in menus}
+    rows = []
+    for day_number in range(1, days + 1):
+        when = last + pd.Timedelta(days=day_number)
+        for menu_idx, menu in enumerate(menus):
+            hist = histories[menu]
+            if fitted_model is None:
+                estimate = _weekday_baseline(hist, when)
             else:
-                val=_observed_weekday_rule(history,when)
-                history.loc[when]=max(0.,val)
-            future.append({'날짜':when,'요일':['월','화','수','목','금','토','일'][when.weekday()],
-                           '메뉴명':menu,'예상판매량':int(round(max(0.,val)))})
-    if coverage<1.0:
-        note+=(f' 전체 {span}일 중 {len(observed)}일만 기록되었습니다 ({coverage:.0%}). '
-               '기록 없는 날은 0건으로 대체하지 않았으며 휴무·누락 여부를 확인해야 합니다.')
-    note+=' 영업하지 않는 미래 날짜, 기상, 품절 등은 자동으로 반영되지 않습니다.'
-    return ForecastResult(pd.DataFrame(future),pd.DataFrame(scores),chosen,note,span)
+                feat = _ml_features(hist, when, menu_idx, first_recorded)
+                estimate = float(fitted_model.predict(np.asarray([feat]))[0])
+            estimate = max(0.0, estimate)
+            histories[menu].loc[when] = estimate
+            rows.append({
+                '날짜': when,
+                '요일': ['월', '화', '수', '목', '금', '토', '일'][when.weekday()],
+                '메뉴명': menu,
+                '예상판매량': int(np.floor(estimate + 0.5)),
+            })
+
+    if coverage < 1:
+        note += (f' 분석 기간 총 {span}일 중 실제 기록은 {n_obs}일({coverage:.0%})입니다. '
+                 '기록 없는 날짜는 0매출·휴무로 가정하지 않았으므로 누락 및 휴무 여부를 별도로 확인하세요.')
+    note += (' 검증 성능은 과거에 실제 기록된 날짜의 1일 후 예측 기준으로, '
+             '여러 날 앞 예측의 정확도를 보장하지 않습니다. '
+             '향후 휴무·품절·날씨·행사와 실제 삶을 닭 수량 및 재고는 자동 반영되지 않습니다.')
+    return ForecastResult(pd.DataFrame(rows), pd.DataFrame(scores), selected, note, span)
