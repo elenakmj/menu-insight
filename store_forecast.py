@@ -19,6 +19,8 @@ ALIASES = {
     "menu": ["메뉴", "메뉴명", "상품", "상품명", "품목", "menu", "item", "product"],
     "quantity": ["판매수량", "주문수량", "수량", "판매량", "주문량", "quantity", "qty", "units", "num_orders"],
     "store": ["매장", "매장명", "가게", "지점", "지점명", "store", "branch", "shop"],
+    "price": ["판매단가", "단가", "판매가격", "상품단가", "unit_price", "price", "selling_price"],
+    "revenue": ["매출액", "판매금액", "거래금액", "매출", "sales", "revenue", "amount"],
 }
 REQUIRED = ("date", "menu", "quantity")
 FEATURES = ["group_code", "lag_1", "lag_2", "lag_3", "lag_4", "mean_4", "std_4", "trend_4", "week_sin", "week_cos"]
@@ -49,7 +51,7 @@ def read_uploaded(content: bytes, filename: str) -> pd.DataFrame:
 
 
 def normalize_sales(raw: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[pd.DataFrame, dict]:
-    """Validate chosen columns and return [date,store,menu,quantity] rows."""
+    """Validate columns; return dated item sales with optional monetary fields."""
     if raw.empty:
         raise ValueError("파일에 데이터가 없습니다.")
     if len(raw) > 280_000:
@@ -59,8 +61,9 @@ def normalize_sales(raw: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[
             raise ValueError(f"'{need}'에 해당하는 열을 지정해 주세요.")
     if len({mapping[x] for x in REQUIRED}) != 3:
         raise ValueError("날짜·메뉴·판매수량 열은 서로 다른 열이어야 합니다.")
-    if mapping.get("store") and mapping["store"] in (mapping[x] for x in REQUIRED):
-        raise ValueError("매장명은 날짜·메뉴·수량과 다른 열이어야 합니다.")
+    selected = [mapping.get(k) for k in ("store", "price", "revenue") if mapping.get(k)]
+    if len(set([mapping[x] for x in REQUIRED] + selected)) != 3 + len(selected):
+        raise ValueError("각 입력 항목은 서로 다른 열로 지정해 주세요.")
     result = pd.DataFrame({
         "date": pd.to_datetime(raw[mapping["date"]], errors="coerce"),
         "menu": raw[mapping["menu"]].astype("string").str.strip(),
@@ -69,10 +72,21 @@ def normalize_sales(raw: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[
     if mapping.get("store"):
         result["store"] = raw[mapping["store"]].astype("string").str.strip()
     else:
-        result["store"] = "내 매장"
+        result["store"] = "기본 매장"
     invalid = result["date"].isna() | result["quantity"].isna() | result["menu"].isna() | result["store"].isna()
     invalid |= result["menu"].eq("").fillna(True) | result["store"].eq("").fillna(True)
     invalid |= ~np.isfinite(result["quantity"].fillna(0))
+    if mapping.get("price"):
+        result["unit_price"] = pd.to_numeric(raw[mapping["price"]].astype(str).str.replace(",", "", regex=False), errors="coerce")
+    else:
+        result["unit_price"] = np.nan
+    if mapping.get("revenue"):
+        result["revenue"] = pd.to_numeric(raw[mapping["revenue"]].astype(str).str.replace(",", "", regex=False), errors="coerce")
+    else:
+        result["revenue"] = result["unit_price"] * result["quantity"]
+    bad_monetary = result["unit_price"].lt(0).fillna(False) | result["revenue"].lt(0).fillna(False)
+    if bad_monetary.any():
+        raise ValueError(f"음수 가격 또는 매출액이 {int(bad_monetary.sum())}행 있습니다. 데이터를 확인해 주세요.")
     negative = result["quantity"].lt(0).fillna(False)
     if negative.any():
         raise ValueError(f"음수 판매수량이 {int(negative.sum())}행 있습니다. 반품은 별도 처리한 순판매량으로 수정해 주세요.")
@@ -84,6 +98,7 @@ def normalize_sales(raw: pd.DataFrame, mapping: dict[str, str | None]) -> tuple[
     result["store"] = result["store"].astype(str)
     result["quantity"] = result["quantity"].astype(float)
     report = {"rows_in": len(raw), "rows_valid": len(result), "rows_removed": removed,
+              "money_rows": int(result["revenue"].notna().sum()),
               "max_date": result["date"].max(), "min_date": result["date"].min()}
     return result, report
 
@@ -233,17 +248,23 @@ def fit_and_predict(weekly: pd.DataFrame) -> dict:
 
 
 def demo_store_csv() -> bytes:
-    """Synthetic in-app sample for usability, clearly not real customer or Kaggle records."""
-    gen = np.random.default_rng(12)
+    """Invented daily restaurant records with prices. For UI demonstration only."""
+    gen = np.random.default_rng(19)
     rows = []
-    start = pd.Timestamp("2025-01-06")
-    menus = [("아메리카노", 250), ("카페라테", 175), ("샌드위치", 115), ("치즈케이크", 72)]
-    for n in range(40):
-        for menu, base in menus:
-            # Avoid masking synthetic nature: fixed seed and obvious weekly trend.
-            qty = max(0, int(round(base + 13*np.sin(2*np.pi*n/12) + n*0.5 + gen.normal(0, 12))))
-            for k, d in enumerate([0, 2, 4, 6]):
-                part = qty // 4 + (1 if k < qty % 4 else 0)
-                rows.append({"날짜": (start+pd.Timedelta(weeks=n, days=d)).strftime("%Y-%m-%d"),
-                             "메뉴": menu, "판매수량": part, "매장": "샘플 카페"})
+    start = pd.Timestamp("2025-03-03")
+    menus = [
+        ("김치볶음밥", 25, 9500), ("치즈돈가스", 20, 11500),
+        ("제육덮밥", 18, 10000), ("크림파스타", 16, 13500),
+        ("치킨샐러드", 13, 9800), ("우동", 15, 9000),
+    ]
+    weekday = [0.98, 0.94, 0.98, 1.03, 1.12, 1.36, 1.21]
+    for n in range(35):
+        for day in range(7):
+            d = start + pd.Timedelta(weeks=n, days=day)
+            for menu, baseline, unit in menus:
+                trending = 1 + n * 0.003
+                base = baseline * weekday[day] * trending
+                qty = int(max(0, round(base + 3*np.sin(2*np.pi*n/12) + gen.normal(0, 3))))
+                rows.append({"날짜": d.strftime("%Y-%m-%d"), "메뉴명": menu,
+                             "판매수량": qty, "판매단가": unit, "매장명": "샘플 음식점"})
     return pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig")

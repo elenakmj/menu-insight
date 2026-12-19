@@ -1,13 +1,18 @@
-"""메뉴인사이트 | Kaggle 체험 + 매장 판매 데이터 기반 예측.
+"""메뉴인사이트 — daily store sales analytics & weekly demand forecasting.
 
-Run: streamlit run app.py
-The bundled dataset and trained model let the app run without Kaggle login.
-Training can be reproduced with: python train_model.py
+One Streamlit app, two separately handled data sources:
+- uploaded store data (or an explicitly marked synthetic restaurant sample);
+- Kaggle Food Demand Forecasting example data (bundled, pre-trained model).
+
+No analytics are displayed until the user chooses and loads a data source.
 """
 from __future__ import annotations
 
-import json
+import base64
+import hashlib
 import hmac
+import json
+from html import escape
 from math import ceil
 from pathlib import Path
 
@@ -18,462 +23,513 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from forecast_core import DATA_DIR, MODEL_DIR, load_joined, make_features, predict_counts
+from forecast_core import DATA_DIR, MODEL_DIR, load_joined, predict_counts
+from store_forecast import (
+    demo_store_csv, fit_and_predict, guess_column, normalize_sales,
+    prepare_weekly, read_uploaded,
+)
 
-APP_TITLE = "메뉴인사이트"  # 제목을 바꾸고 싶으면 여기만 수정
-APP_SUBTITLE = "메뉴별 판매량 분석과 다음 주 준비 수량 추천"
-PRIMARY = "#237A69"
-DEEP = "#213F38"
-LAVENDER = "#E4F2E8"
-PALETTE = ["#247A69", "#F18C73", "#E4B458", "#7CAFD0", "#84B39B"]
+ROOT = Path(__file__).resolve().parent
+APP_NAME = "메뉴인사이트"  # 가제: 제목 변경은 이 변수에서 가능
+INK = "#31215D"
+PURPLE = "#753FC6"
+LILAC = "#AE83E8"
+PINK = "#E78BC6"
+BLUE = "#93BDF3"
+SOFT = "#F7F4FE"
+GRAPH = [PURPLE, PINK, BLUE, "#BCA7E8", "#7A88DC"]
+PAGES = ["홈", "판매 현황 분석", "메뉴 분석", "AI 수요 예측", "운영 계획", "이용 안내"]
 
-st.set_page_config(page_title=f"{APP_TITLE} | 음식 수요 예측", page_icon="🥗", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title=f"{APP_NAME} | AI 판매·수요 분석", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
 st.markdown("""
 <style>
-/* MENU INSIGHT - modern food studio palette: sage, teal, peach, honey, warm ivory */
-:root { color-scheme:light; --ink:#253C35; --teal:#237A69; --cream:#FBFBF7; --mint:#E7F2EB; --peach:#FDEDE5; --orange:#E57857; --honey:#E7B454; --blue:#EAF3F7; }
-html, body, [class*="css"] {font-family: 'Pretendard', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;}
-[data-testid="stAppViewContainer"] {background:linear-gradient(180deg,#FBFBF6 0%,#F7FAF6 60%,#FFFFFF 100%); color:#253C35;}
-[data-testid="stHeader"] {background:rgba(251,251,247,.90);}
-.block-container {padding-top:1.55rem; padding-bottom:4rem; max-width:1330px;}
-[data-testid="stMainBlockContainer"] {color:#263D35;}
-h1,h2,h3,h4 {color:#263D35 !important; letter-spacing:-.045em; font-weight:780 !important;}
-h2,h3 {margin-top:.5rem !important;}
-[data-testid="stMain"] p, [data-testid="stMain"] label, [data-testid="stMain"] li {color:#384D45;}
-[data-testid="stCaptionContainer"] p {color:#66766D !important;}
-/* Navy/forest sidebar for a deliberate contrast with the warm content area */
-[data-testid="stSidebar"] {background:linear-gradient(180deg,#183C35 0%,#234B42 100%); border-right:0;}
-[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3,
-[data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
-[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {color:#F6FAF7 !important;}
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {color:#B4D1C4 !important;}
-[data-testid="stSidebar"] hr {border-color:rgba(255,255,255,.18);}
-[data-testid="stSidebar"] [role="radiogroup"] label {padding:.28rem .3rem; border-radius:9px;}
-[data-testid="stSidebar"] [role="radiogroup"] label:hover {background:rgba(255,255,255,.07);}
-[data-testid="stSidebar"] [data-baseweb="radio"] [aria-checked="true"] {border-color:#F9B769;}
-.sidebrand {border:1px solid rgba(255,255,255,.18); border-radius:19px; padding:21px 20px 19px; background:rgba(255,255,255,.06); margin-bottom:22px;}
-.sidebrand .brand-kicker {font-size:.69rem; font-weight:800; letter-spacing:.14em; color:#FBCB8F !important;}
-.sidebrand strong {display:block;font-size:1.36rem; margin:9px 0 4px; color:#FFFFFF; letter-spacing:-.045em;}
-.sidebrand .brand-desc {display:block; font-size:.84rem; line-height:1.48;color:#C8DDD2 !important;}
-/* Hero banner with multiple food-inspired colors */
-.title-banner {position:relative; overflow:hidden; isolation:isolate;
- background:linear-gradient(112deg,#19453C 0%,#287762 58%,#68A58C 100%);
- border-radius:24px; padding:37px 43px 40px; margin:4px 0 28px;
- box-shadow:0 14px 32px rgba(27,85,67,.15);}
-.title-banner::before {content:"";position:absolute;top:0;left:0;right:0;height:6px;
- background:linear-gradient(90deg,#FFCA78 0 35%,#F49578 35% 69%,#C1E6CE 69% 100%);}
-.title-banner::after {content:"";position:absolute;z-index:-1;right:-45px;top:-115px;
- width:380px;height:380px;border-radius:50%;border:60px solid rgba(255,224,173,.17);}
-.title-banner .label {color:#FFDDAE !important;font-size:.78rem;letter-spacing:.16em;font-weight:840;margin-bottom:13px;}
-.title-banner h1 {color:#FFFFFF !important;font-size:2.45rem;line-height:1.26;margin:0;font-weight:800;}
-.title-banner p {color:#EAF7EF !important;margin:14px 0 0;font-size:1.07rem;font-weight:510;line-height:1.7;max-width:860px;}
-/* Horizontal journey chips reinforce the app's 3-step workflow */
-.step-guide {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:-5px 0 26px;}
-.step-guide > div {padding:14px 17px;border-radius:14px;border:1px solid #DAE8DD;background:#F0F7F1;}
-.step-guide > div:nth-child(2) {background:#FFF1E8;border-color:#F5D9C7;}
-.step-guide > div:nth-child(3) {background:#EAF3F8;border-color:#D5E5EE;}
-.step-guide strong {display:block;color:#235D4F;font-size:.95rem;}
-.step-guide > div:nth-child(2) strong {color:#A6573A;}
-.step-guide > div:nth-child(3) strong {color:#356780;}
-.step-guide small {display:block;margin-top:3px;color:#5E7167;font-size:.83rem;}
-/* Focus: readable forms, uploader and cards */
-[data-testid="stMetric"] {background:#FFFFFF;border:1px solid #E1EAE1;border-top:4px solid #368E77;border-radius:17px;
- padding:19px 20px;box-shadow:0 7px 23px rgba(41,77,58,.05);min-height:116px;}
-[data-testid="stHorizontalBlock"] > div:nth-child(3n+2) [data-testid="stMetric"] {border-top-color:#F19B78;}
-[data-testid="stHorizontalBlock"] > div:nth-child(3n+3) [data-testid="stMetric"] {border-top-color:#E1B65E;}
-[data-testid="stMetricLabel"] p {color:#627367 !important;font-size:.91rem !important;font-weight:670 !important;}
-[data-testid="stMetricValue"] {color:#253E35 !important;font-weight:820;}
-[data-testid="stFileUploaderDropzone"] {background:#F0F8F2 !important;border:1.8px dashed #96C7AA !important;border-radius:16px;padding:12px;}
-[data-testid="stFileUploader"] label {font-weight:720 !important;}
-[data-testid="stForm"] {background:#FFFFFF;border:1px solid #E2E9E0;border-radius:18px;padding:16px 18px;}
-[data-testid="stExpander"] {border:1px solid #DFE7E0 !important; border-radius:13px; background:#FFFFFF;}
-[data-testid="stDataFrame"] {border:1px solid #DFE7E0; border-radius:13px;overflow:hidden;}
-[data-testid="stAlert"] {border-radius:12px;}
-[data-baseweb="select"] > div,[data-testid="stNumberInput"] input,[data-testid="stTextInput"] input {border-radius:11px;}
-div.stButton > button[kind="primary"],div.stDownloadButton > button[kind="primary"],
-[data-testid="stFormSubmitButton"] button[kind="primary"] {background:#237A69 !important;border:1px solid #237A69 !important;color:#FFFFFF !important;font-weight:750;border-radius:12px;min-height:43px;}
-div.stButton > button[kind="primary"]:hover,div.stDownloadButton > button[kind="primary"]:hover,
-[data-testid="stFormSubmitButton"] button[kind="primary"]:hover {background:#16594C !important;border-color:#16594C !important;}
-div.stButton > button, div.stDownloadButton > button {border-radius:12px;font-weight:650;}
-[data-testid="stTabs"] button {font-size:1rem;}
-.label {font-size:.82rem;letter-spacing:.09em;font-weight:760;color:#247A69;margin-bottom:6px;}
-.section-caption {color:#697A70;font-size:.96rem;margin-top:-5px;margin-bottom:18px;line-height:1.7;}
-.info-strip {background:linear-gradient(90deg,#EAF5ED 0%,#F5F9F2 100%);border:1px solid #D4E8D7;
- padding:18px 21px;border-left:4px solid #2A9A7A;border-radius:13px;margin:17px 0 24px;line-height:1.75;color:#315246;}
-.info-strip b {color:#1A6B59;}
-.slim-rule {height:1px;background:#E1E9E2;margin:26px 0;}
-[data-testid="stPlotlyChart"] {background:#FFFFFF;border:1px solid #E5EDE6;border-radius:15px;padding:4px;}
-/* Accessibility: dark contrast on light and small layouts */
-@media(max-width:850px){.step-guide{grid-template-columns:1fr;} .title-banner{padding:29px 24px 31px;}.title-banner h1{font-size:2.05rem;}}
-@media(max-width:600px){.title-banner{padding:26px 20px 28px;border-radius:18px;}.title-banner h1{font-size:1.78rem;}.title-banner p{font-size:1rem;}.block-container{padding-left:1rem;padding-right:1rem;}}
+:root { color-scheme: light; }
+[data-testid="stAppViewContainer"] { background: #FDFBFF; color: #332750; }
+[data-testid="stSidebar"] { background: linear-gradient(180deg,#F8F4FF 0%,#F3EEFD 100%); border-right: 1px solid #E8DFF8; }
+[data-testid="stSidebar"] .stRadio > label { font-weight: 700; color:#59447A !important; }
+[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1370px; padding-top: 1.15rem; padding-bottom: 3.5rem; }
+h1,h2,h3,h4 { color:#392266 !important; letter-spacing:-.034em; }
+[data-testid="stMarkdownContainer"] p, .stMarkdown p { color:#4B3B65; }
+[data-testid="stMetric"] { background:white; padding:18px; border:1px solid #E8DDFB; border-radius:20px; box-shadow:0 5px 17px rgba(104,73,160,.045); }
+[data-testid="stMetricLabel"] { color:#6E5E81; }
+[data-testid="stMetricValue"] { font-weight:800; color:#3E2674; }
+[data-testid="stDataFrame"] { border:1px solid #E4D9F7; border-radius:13px; overflow:hidden; }
+[data-testid="stFileUploader"] { background:#FCFAFF; border-radius:16px; }
+div.stButton > button { border-radius:12px; border-color:#D8C7EF; font-weight:750; min-height:2.65rem; }
+div.stButton > button[kind="primary"],div.stFormSubmitButton > button[kind="primary"],div.stDownloadButton > button[kind="primary"] { background:#753FC6 !important; color:white !important; border-color:#753FC6 !important; box-shadow: 0 6px 13px rgba(114,67,188,.17); }
+div.stButton > button[kind="primary"]:hover,div.stFormSubmitButton > button[kind="primary"]:hover { background:#6232AE !important; }
+[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) { background: #E9DDFB; border-radius:9px; }
+.hero { display:flex; align-items:center; justify-content:space-between; min-height:199px; padding:23px 32px;
+ background:linear-gradient(108deg,#FFFFFF 4%,#F9F5FF 49%,#EBE1FB 100%);
+ border:1px solid #E8DFFA; border-radius:25px; margin: 8px 0 23px; overflow:hidden; position:relative; }
+.hero::after { content:"";position:absolute; right:0;top:0;bottom:0;width:45%; background:linear-gradient(136deg,transparent,#D9C6F8AA); border-radius:50% 0 0 60%;pointer-events:none; }
+.hero-copy { position:relative;z-index:2; flex:1 1 62%; }
+.hero-kicker { display:inline-block; font-weight:800; font-size:.81rem;letter-spacing:.06em; padding:6px 13px;
+ background:#EFE4FD;color:#6E3FB2; border-radius:99px; margin-bottom:12px; }
+.hero h1 { font-size:clamp(2.0rem,3.6vw,2.85rem);line-height:1.2;margin:0; color:#3F2374 !important; }
+.hero p { font-size:1.03rem; color:#68517F; line-height:1.6; margin:12px 0 0; font-weight:560; }
+.hero-img { display:block; position:absolute;z-index:1; width:34%; max-width:385px; right:7px; bottom:-10px; object-fit:contain; }
+.side-brand { padding:17px 7px 15px; }
+.side-brand strong { font-size:1.55rem; font-weight:900; color:#3C226C; letter-spacing:-.06em; }
+.side-brand small { display:block; margin-top:3px;color:#8061B0; font-size:.78rem; }
+.section-title { margin:10px 0 14px; font-size:1.37rem; font-weight:850; color:#3E286F; letter-spacing:-.03em; }
+.section-caption { margin:-8px 0 18px; color:#796B8E; font-size:.93rem; }
+.feature { background:#FFFFFF;border:1px solid #E6DBF5;border-radius:19px;padding:21px 23px;box-shadow:0 5px 20px rgba(100,65,145,.035); margin-bottom:13px; }
+.feature.pink { background:linear-gradient(110deg,#FFF7FC,#FCEFF9);border-color:#F1DCEC; }
+.feature.blue { background:linear-gradient(110deg,#F5F9FF,#EDF5FF);border-color:#DAE8FB; }
+.feature.purple { background:linear-gradient(110deg,#FBF8FF,#F0E7FF); }
+.feature-title {font-size:1.09rem;font-weight:830;color:#4A2F79;margin:0 0 6px;}
+.feature-body {font-size:.92rem;color:#68587C;line-height:1.65;margin:0;}
+.notice {padding:14px 18px;border-radius:14px;background:#EDF5FF;border:1px solid #D8E8FB;color:#4A6085;line-height:1.7;margin:15px 0;}
+.kpi {background:#FFFFFF;border:1px solid #E7DDF7;border-radius:18px;padding:17px 19px;min-height:114px;box-shadow:0 5px 17px rgba(84,54,144,.04);}
+.kpi span {color:#6B5D83; font-weight:720;font-size:.86rem;}
+.kpi strong {display:block;font-weight:850;font-size:1.58rem; letter-spacing:-.05em;color:#3B256B;margin-top:8px;white-space:nowrap;}
+.kpi.pink {background:#FFF5FB;border-color:#F4E0F0;}.kpi.blue {background:#F2F7FE;border-color:#DEEAFA;}.kpi.purple {background:#F8F2FF;}
+.eyebrow { font-size:.79rem; color:#8A65C0; font-weight:850;letter-spacing:.075em; }
+.stDivider { border-color:#ECE5F7; }
+[data-testid="stAlert"] {border-radius:13px;}
+@media (max-width: 700px) {.block-container{padding-left:1rem;padding-right:1rem;}.hero{padding:19px; min-height:160px;}.hero-img{opacity:.20;width:65%;right:-20px;}.hero-copy{flex-basis:100%;}.hero h1{font-size:1.8rem;}.hero p{font-size:.86rem;}.kpi strong{font-size:1.2rem;} }
 </style>
 """, unsafe_allow_html=True)
 
-
-# Optional password gate: configure APP_PASSWORD under Streamlit Cloud Secrets.
-# Without the secret, local execution remains open for convenient testing.
+# Password is configured ONLY in Streamlit Cloud Secrets, not in a public GitHub file.
 try:
-    _configured_password = st.secrets.get("APP_PASSWORD", "")
-except Exception:  # Streamlit may report missing secrets.toml on local devices.
-    _configured_password = ""
-if _configured_password and not st.session_state.get("authenticated", False):
-    st.markdown('<div class="title-banner"><div class="label">PRIVATE ACCESS</div><h1>메뉴인사이트</h1><p>서비스를 이용하려면 비밀번호를 입력해 주세요.</p></div>', unsafe_allow_html=True)
-    with st.form("password_form"):
-        entered_password = st.text_input("비밀번호", type="password")
-        submitted = st.form_submit_button("입장하기", type="primary")
-    if submitted:
-        if hmac.compare_digest(entered_password, str(_configured_password)):
-            st.session_state["authenticated"] = True
+    password = str(st.secrets.get("APP_PASSWORD", ""))
+except Exception:
+    password = ""
+if password and not st.session_state.get("authorized", False):
+    st.markdown('<div class="hero"><div class="hero-copy"><span class="hero-kicker">WELCOME</span><h1>메뉴인사이트</h1><p>판매 데이터 분석 및 AI 수요 예측</p></div></div>',unsafe_allow_html=True)
+    with st.form("access"):
+        typed = st.text_input("비밀번호를 입력해 주세요",type="password")
+        login = st.form_submit_button("입장하기",type="primary")
+    if login:
+        if hmac.compare_digest(typed, password):
+            st.session_state["authorized"] = True
             st.rerun()
         else:
             st.error("비밀번호가 올바르지 않습니다.")
     st.stop()
 
 
-@st.cache_data(show_spinner=False)
-def train_data() -> pd.DataFrame:
-    return load_joined("train.csv")
+def safe(s) -> str:
+    return escape(str(s))
 
 
-@st.cache_data(show_spinner=False)
-def test_data() -> pd.DataFrame:
-    return load_joined("test.csv")
+def image_data() -> str:
+    file = ROOT / "assets" / "restaurant_growth.webp"
+    if file.exists():
+        return "data:image/webp;base64,"+base64.b64encode(file.read_bytes()).decode("ascii")
+    return ""
 
 
-@st.cache_data(show_spinner=False)
-def meals_data() -> pd.DataFrame:
-    return pd.read_csv(DATA_DIR / "meal_info.csv")
+def hero():
+    pic = image_data()
+    img = f'<img class="hero-img" alt="음식점과 수요 분석 그래프 일러스트" src="{pic}" />' if pic else ""
+    st.markdown(f'''<div class="hero"><div class="hero-copy"><span class="hero-kicker">AI FOOD ANALYTICS</span>
+    <h1>메뉴인사이트</h1><p>음식점 판매 현황 분석부터 다음 주 메뉴별 수요 예측까지</p></div>{img}</div>''',unsafe_allow_html=True)
 
 
-@st.cache_data(show_spinner=False)
-def centers_data() -> pd.DataFrame:
-    return pd.read_csv(DATA_DIR / "fulfilment_center_info.csv")
+def heading(title, desc=""):
+    st.markdown(f'<div class="section-title">{safe(title)}</div>',unsafe_allow_html=True)
+    if desc:
+        st.markdown(f'<div class="section-caption">{safe(desc)}</div>',unsafe_allow_html=True)
 
 
-@st.cache_resource(show_spinner=False)
-def model_data():
-    return joblib.load(MODEL_DIR / "order_model.joblib")
+def feature(title, body, tone="purple"):
+    st.markdown(f'<div class="feature {tone}"><div class="feature-title">{safe(title)}</div><p class="feature-body">{safe(body)}</p></div>',unsafe_allow_html=True)
 
 
-@st.cache_data(show_spinner=False)
-def evaluation_data() -> dict:
-    return json.loads((MODEL_DIR / "validation_report.json").read_text(encoding="utf-8"))
+def metrics(items):
+    cols = st.columns(len(items))
+    for idx,(title,value) in enumerate(items):
+        tone = ("purple","pink","blue","purple")[idx%4]
+        cols[idx].markdown(f'<div class="kpi {tone}"><span>{safe(title)}</span><strong>{safe(value)}</strong></div>',unsafe_allow_html=True)
 
 
-def style_plot(fig, height=360):
-    fig.update_layout(
-        template="plotly_white", height=height,
-        margin=dict(l=16, r=15, t=24, b=18),
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="white",
-        font=dict(color="#334D41", size=13),
-        title_font_color=DEEP,
-        legend_title_text="",
-    )
-    fig.update_xaxes(showgrid=False, linecolor="#E3EBE5")
-    fig.update_yaxes(gridcolor="#E9F0E9", zerolinecolor="#E9F0E9")
+def chart_style(fig, height=335):
+    fig.update_layout(template="plotly_white",height=height,margin=dict(l=10,r=10,t=18,b=13),
+                      paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(family="Arial, sans-serif",size=12,color=INK),legend_title_text="",
+                      hoverlabel=dict(bgcolor="white",font_color=INK))
+    fig.update_xaxes(showgrid=False,showline=False,zeroline=False)
+    fig.update_yaxes(gridcolor="#EAE2F5",zeroline=False)
     return fig
 
 
-def section(title: str, desc: str = ""):
-    st.subheader(title)
-    if desc:
-        st.markdown(f'<p class="section-caption">{desc}</p>', unsafe_allow_html=True)
+def chart_card(title, fig, height=335):
+    with st.container(border=True):
+        st.markdown(f'**{title}**')
+        st.plotly_chart(chart_style(fig,height),use_container_width=True,config={"displayModeBar":False})
 
 
-def display_meal(meal_id: int, meal_info: pd.DataFrame) -> str:
-    r = meal_info.loc[meal_info.meal_id == meal_id]
-    if len(r):
-        return f"{int(meal_id)} · {r.iloc[0]['category']} / {r.iloc[0]['cuisine']}"
-    return str(meal_id)
+def go_to(page: str):
+    st.session_state["pending_page"] = page
+    st.rerun()
 
 
-def title_banner():
-    st.markdown(f"""
-    <div class="title-banner">
-      <div class="label">FOOD DATA · BETTER DECISIONS</div>
-      <h1>{APP_TITLE}</h1>
-      <p>{APP_SUBTITLE}</p>
-    </div>
-    """, unsafe_allow_html=True)
+def source_changed():
+    st.session_state["selected_page"] = "홈"
 
 
-# 두 가지 모드는 하나의 웹앱에 있습니다.
-# 1) Kaggle: 공개 데이터 + 사전 학습 모델로 체험
-# 2) 매장 데이터 분석: 매장 판매 기록을 업로드하고 별도 모델로 재학습
-with st.sidebar:
-    st.markdown('<div class="sidebrand"><span class="brand-kicker">SMART FOOD OPERATIONS</span><strong>메뉴인사이트</strong><span class="brand-desc">판매 기록을 더 나은 준비 계획으로</span></div>', unsafe_allow_html=True)
-    mode = st.radio("데이터 사용 방식",
-        ["매장 데이터 분석", "Kaggle 예시 데이터 체험"],
-        index=0, key="service_mode",
-        help="매장 데이터 분석 모드는 판매 파일로 다시 학습합니다. 예시 모드는 공개 데이터를 사용합니다.")
-    st.divider()
-
-if mode == "매장 데이터 분석":
-    from store_ui import render_custom_app
-    render_custom_app()
-    st.stop()
-
-# Verify that this repository contains all included files before rendering.
-missing_files = [p for p in (
-    DATA_DIR / "train.csv", DATA_DIR / "test.csv", DATA_DIR / "meal_info.csv",
-    DATA_DIR / "fulfilment_center_info.csv", MODEL_DIR / "order_model.joblib",
-    MODEL_DIR / "validation_report.json",
-) if not p.exists()]
-if missing_files:
-    st.error("실행에 필요한 데이터 또는 모델 파일이 없습니다. ZIP 전체 폴더 구조를 유지해 GitHub에 업로드해 주세요.")
-    st.code("\n".join(str(p.relative_to(Path(__file__).parent)) for p in missing_files))
-    st.stop()
-
-train = train_data()
-test = test_data()
-meals = meals_data()
-centers = centers_data()
-report = evaluation_data()
+# --- Sidebar and navigation ---
+if "pending_page" in st.session_state:
+    st.session_state["selected_page"] = st.session_state.pop("pending_page")
+if "selected_page" not in st.session_state:
+    st.session_state["selected_page"] = "홈"
 
 with st.sidebar:
-    st.caption("Kaggle Food Demand Forecasting 데이터로 체험합니다. 매장 데이터 분석은 위에서 모드를 변경하세요.")
-    page = st.radio("메뉴", [
-        "프로젝트 소개", "데이터 탐색", "전처리·변수", "모델 성능 비교",
-        "주문량 예측", "주간 준비 계획",
-    ], label_visibility="collapsed")
+    st.markdown('<div class="side-brand"><strong>◫ 메뉴인사이트</strong><small>Menu Insight · AI Food Analytics</small></div>',unsafe_allow_html=True)
+    source = st.radio("데이터 선택",["매장 데이터", "Kaggle 예시 데이터"],key="source_select",on_change=source_changed)
     st.divider()
-    st.caption("데이터 출처: Kaggle · Food Demand Forecasting (체험용)")
-    st.caption("학습 1–145주 / 미래 입력 146–155주")
-    st.caption("※ 데이터의 음식 단위는 주문 수량이며, 식재료 무게를 뜻하지 않습니다.")
+    page = st.radio("메뉴",PAGES,key="selected_page",label_visibility="collapsed")
+    st.divider()
+    st.caption("판매 데이터 분석 · 다음 주 수요 예측")
+    st.caption("과제 체험용 분석 도구 | 비밀번호는 Streamlit Secrets에서 설정")
+
+hero()
+active = st.session_state.get("active_source")
+source_id = "store" if source == "매장 데이터" else "kaggle"
+ready = active == source_id and (source_id == "kaggle" or st.session_state.get("store_analysis") is not None)
+
+@st.cache_data(show_spinner=False)
+def kaggle_summary():
+    df = load_joined("train.csv")
+    weekly = df.assign(estimated_value=df["num_orders"].astype(float)*df["checkout_price"].astype(float)).groupby("week",as_index=False).agg(
+        quantity=("num_orders","sum"),order_value=("estimated_value","sum"))
+    bymeal = df.groupby(["meal_id","category","cuisine"],dropna=False,as_index=False).agg(
+        quantity=("num_orders","sum"))
+    return {"weekly":weekly, "menu":bymeal, "rows":len(df),"centers":df.center_id.nunique(),
+            "meals":df.meal_id.nunique(), "volume":float(df.num_orders.sum()), "value":float(weekly.order_value.sum())}
+
+@st.cache_data(show_spinner=False)
+def kaggle_future():
+    return load_joined("test.csv")
+
+@st.cache_resource(show_spinner=False)
+def kaggle_model():
+    return joblib.load(MODEL_DIR / "order_model.joblib")
+
+@st.cache_data(show_spinner=False)
+def kaggle_validation():
+    return json.loads((MODEL_DIR / "validation_report.json").read_text(encoding="utf-8"))
 
 
-title_banner()
+def money(n):
+    return f"{float(n):,.0f}원"
 
-if page == "프로젝트 소개":
-    section("공개 데이터 체험", "Kaggle의 메뉴·센터 데이터를 활용한 데모입니다. 매장 데이터 분석은 별도 모드를 이용하세요.")
-    st.markdown(
-        "음식을 지나치게 많이 준비하면 남는 재고가 발생하고, 너무 적게 준비하면 판매 기회를 놓칠 수 있습니다. "
-        "이 앱은 과거 주문 기록과 가격·프로모션 정보를 바탕으로 **주간 메뉴별 주문량을 예측**하고 "
-        "운영자가 정한 여유율을 적용하여 **준비 수량을 계산**합니다."
-    )
-    a, b, c, d = st.columns(4)
-    a.metric("과거 주문 기록", f"{len(train):,}건")
-    b.metric("음식 메뉴", f"{train.meal_id.nunique()}개")
-    c.metric("판매센터", f"{train.center_id.nunique()}곳")
-    d.metric("예측 대상", "146–155주")
-    st.markdown('<div class="slim-rule"></div>', unsafe_allow_html=True)
-    section("웹앱 이용 순서")
-    cols = st.columns(4)
-    for col, tag, head, body in zip(cols,
-        ["01", "02", "03", "04"],
-        ["데이터 확인", "전처리 확인", "모델 성능 비교", "예측 및 준비 계획"],
-        ["주문량 흐름과 메뉴별 수요 파악", "결합 데이터와 입력 변수 확인", "실제 검증 기간의 오차 지표 비교", "센터·메뉴별 주문량과 권장 준비량 확인"]):
-        with col:
-            st.markdown(f"**{tag}　{head}**")
-            st.caption(body)
-    st.markdown('<div class="info-strip"><b>앱의 차별점</b><br>예측 숫자를 보여주는 데서 끝나지 않고, 여유율을 직접 조절해 다음 주 메뉴별 준비 계획표를 만들고 CSV로 내려받을 수 있습니다.</div>', unsafe_allow_html=True)
-    section("데이터 출처와 해석 범위")
-    st.markdown(
-        "Kaggle의 *Food Demand Forecasting* 데이터셋을 사용합니다. "
-        "1~145주차는 주문량이 기록된 과거 자료이며, 146~155주차는 가격·프로모션 등 입력 정보만 제공됩니다. "
-        "학습과 검증은 과거 데이터 내에서 수행하고, 이후 146~155주차의 수요를 예측합니다. "
-        "재료별 소요량·실제 폐기량·판매이익 정보는 포함되지 않아 그 값들을 직접 예측하지는 않습니다."
-    )
 
-elif page == "데이터 탐색":
-    section("주문 데이터 탐색", "주문량의 규모와 패턴을 확인해 보세요.")
-    view = train
-    st.info("여기는 Kaggle 예시 데이터 체험 모드입니다. 실제 매장 데이터를 학습하려면 사이드바의 ‘매장 데이터 분석’ 모드를 사용하세요.")
-    options = ["전체"] + sorted(view.category.dropna().astype(str).unique().tolist())
-    a, b = st.columns([2, 2])
-    with a:
-        cat = st.selectbox("메뉴 분류", options)
-    with b:
-        wk_min, wk_max = int(view.week.min()), int(view.week.max())
-        if wk_min == wk_max:
-            period = (wk_min, wk_max)
-            st.caption(f"분석 기간: {wk_min}주")
-        else:
-            period = st.slider("분석 주차", wk_min, wk_max, (wk_min, wk_max))
-    subset = view.loc[view.week.between(*period)]
-    if cat != "전체":
-        subset = subset.loc[subset.category == cat]
-    if subset.empty:
-        st.warning("선택한 조건의 데이터가 없습니다.")
-        st.stop()
-    c1, c2, c3 = st.columns(3)
-    c1.metric("해당 기간 주문량 합계", f"{int(subset.num_orders.sum()):,}개")
-    c2.metric("주문 기록", f"{len(subset):,}건")
-    c3.metric("건당 평균 주문량", f"{subset.num_orders.mean():,.1f}개")
-    weekly = subset.groupby("week", as_index=False)["num_orders"].sum()
-    fig = px.line(weekly, x="week", y="num_orders", markers=True,
-                  labels={"week": "주차", "num_orders": "주문량 합계"})
-    fig.update_traces(line_color=PRIMARY, marker_color=PRIMARY)
-    st.plotly_chart(style_plot(fig), use_container_width=True)
-    col1, col2 = st.columns(2)
-    with col1:
-        category_stats = (subset.groupby("category", as_index=False)["num_orders"]
-                          .sum().sort_values("num_orders", ascending=False).head(10))
-        fig = px.bar(category_stats, x="num_orders", y="category", orientation="h",
-                     labels={"num_orders": "주문량", "category": "음식 분류"})
-        fig.update_traces(marker_color=PRIMARY)
-        fig.update_layout(yaxis={"categoryorder": "total ascending"})
-        st.plotly_chart(style_plot(fig, 340), use_container_width=True)
-    with col2:
-        promo = subset.groupby("emailer_for_promotion")["num_orders"].mean().reset_index()
-        promo["프로모션"] = promo.emailer_for_promotion.map({0:"이메일 프로모션 없음",1:"이메일 프로모션 있음"})
-        fig = px.bar(promo, x="프로모션", y="num_orders", labels={"num_orders": "평균 주문량"},
-                     color="프로모션", color_discrete_sequence=PALETTE)
-        st.plotly_chart(style_plot(fig, 340), use_container_width=True)
-    with st.expander("데이터 원본 미리보기"):
-        st.dataframe(subset.head(120), use_container_width=True, hide_index=True)
-    st.caption("※ 프로모션 유무에 따른 평균 차이는 상관관계이며, 프로모션의 인과적 효과를 뜻하지 않습니다.")
+def choose_store(sales: pd.DataFrame, key: str):
+    stores = sorted(sales["store"].astype(str).unique().tolist())
+    if len(stores)>1:
+        v=st.selectbox("매장 선택",["전체 매장"]+stores,key=key)
+        if v!="전체 매장":
+            return sales.loc[sales["store"]==v].copy(),v
+    return sales,"전체 매장"
 
-elif page == "전처리·변수":
-    section("데이터 전처리와 변수 설계", "세 개의 표를 연결하고 예측에 사용할 입력 항목을 구성했습니다.")
-    a, b, c = st.columns(3)
-    a.metric("주문 기록 train.csv", f"{len(train):,}행")
-    b.metric("메뉴 정보 meal_info.csv", f"{len(meals)}행")
-    c.metric("센터 정보 fulfilment_center_info.csv", f"{len(centers)}행")
-    st.markdown("**데이터 결합**: 주문 기록의 `meal_id`로 메뉴 정보를, `center_id`로 판매센터 정보를 결합했습니다. 각 주문 행은 1건으로 유지됩니다.")
-    raw = pd.read_csv(DATA_DIR / "train.csv")
-    info = pd.DataFrame({
-        "검사 항목": ["원본 주문 기록", "결합 후 기록", "전체 결측치", "고유 주문 ID", "학습 대상"],
-        "결과": [f"{len(raw):,}건", f"{len(train):,}건", f"{int(train.isna().sum().sum()):,}개",
-                f"{train.id.nunique():,}개", "num_orders (주문량)"],
-    })
-    st.dataframe(info, hide_index=True, use_container_width=True)
-    section("주요 예측 변수")
-    variables = pd.DataFrame([
-        ["주차", "week", "해당 주차 및 계절성 표현"],
-        ["메뉴·센터", "meal_id / center_id", "주문 장소와 품목 차이"],
-        ["가격", "checkout_price / base_price", "판매가격과 기준가격"],
-        ["프로모션", "emailer_for_promotion / homepage_featured", "이메일·홈페이지 노출 여부"],
-        ["메뉴 속성", "category / cuisine", "음식 분류와 유형"],
-        ["센터 속성", "city_code / region_code / center_type / op_area", "판매센터 위치 코드·형태·면적"],
-        ["추가 파생 변수", "discount_pct / price_ratio / is_discounted", "가격 할인 및 가격 비율"],
-    ], columns=["구분", "변수명", "활용 방식"])
-    st.dataframe(variables, hide_index=True, use_container_width=True)
-    st.markdown('<div class="info-strip">주문별 고유 식별자 <code>id</code>는 예측 변수에서 제외했습니다. <code>num_orders</code>는 정답(예측 대상)이므로 입력 변수에 포함하지 않습니다. 실제 미래 주문량 정보도 사용하지 않습니다.</div>', unsafe_allow_html=True)
-    with st.expander("가공된 입력 변수 8행 보기"):
-        st.dataframe(make_features(train.head(8)), hide_index=True, use_container_width=True)
 
-elif page == "모델 성능 비교":
-    section("AI 예측 모델 성능 비교", "과거 마지막 10주(136–145주)를 별도로 남겨 예측 오차를 확인했습니다.")
-    st.markdown(
-        "**평가 방식:** 1~135주차 데이터로 모델을 학습한 뒤 **136~145주차를 검증**했습니다. "
-        "미래의 주문량을 학습 과정에서 미리 보지 않도록 시간 순서대로 나눴습니다. "
-        "평가 후 실제 예측용 LightGBM은 1~145주차 자료로 다시 학습했습니다."
-    )
-    metrics = pd.DataFrame(report["methods"])
-    rank = metrics.sort_values("WAPE")
-    a, b, c = st.columns(3)
-    a.metric("검증 데이터", f"{report['validation_rows']:,}건")
-    b.metric("운영 모델", report["deployed_model"])
-    c.metric("LightGBM 검증 WAPE", f"{metrics.loc[metrics.name == 'LightGBM 회귀', 'WAPE'].iloc[0]:.2f}%")
-    st.markdown("**모델별 검증 결과**")
-    st.dataframe(metrics.rename(columns={"name":"모델", "train_rows":"학습 데이터(건)",
-                    "MAE":"MAE (낮을수록 좋음)","RMSE":"RMSE (낮을수록 좋음)",
-                    "WAPE":"WAPE % (낮을수록 좋음)"}), use_container_width=True, hide_index=True)
-    fig = px.bar(rank, x="WAPE", y="name", orientation="h", text="WAPE",
-                 labels={"WAPE":"가중 절대 백분율 오차(%)", "name":"모델"})
-    fig.update_traces(marker_color="#E6B45B", texttemplate="%{text:.1f}%", textposition="outside")
-    fig.update_layout(yaxis={"categoryorder":"total descending"})
-    st.plotly_chart(style_plot(fig, 350), use_container_width=True)
-    st.info("MAE는 평균 절대 오차, RMSE는 큰 오차에 더 민감한 지표, WAPE는 전체 실제 주문량 대비 절대 오차의 비율입니다. 모두 낮을수록 좋습니다.")
-    if rank.iloc[0]["name"] != report["deployed_model"]:
-        st.warning("검증 WAPE가 가장 낮은 모델과 배포 모델이 다릅니다. 배포 모델은 실행 속도와 재학습 편의성을 고려해 LightGBM으로 정했습니다.")
-    st.caption("Random Forest는 실행 시간 절약을 위해 과거 학습 기간에서 추출한 13만 건의 표본을 사용했습니다. 모델별 학습 데이터 규모 차이를 고려해 비교해 주세요.")
-    st.caption("※ 146~155주차는 정답 데이터가 없으므로 이 기간의 실제 예측 오차를 계산할 수 없습니다.")
+def has_money(sales):
+    return sales["revenue"].notna().any()
 
-elif page == "주문량 예측":
-    section("메뉴별 주문량 예측", "센터와 메뉴를 선택하고 미래 주차의 주문량을 살펴보세요.")
-    st.markdown("146~155주차에 제공된 **예정 가격·프로모션 정보**를 이용한 예측입니다.")
-    a, b = st.columns(2)
-    with a:
-        chosen_week = st.selectbox("예측 주차", sorted(test.week.unique()), index=0)
-    within_week = test.loc[test.week == chosen_week]
-    with b:
-        center = st.selectbox("판매센터", sorted(within_week.center_id.unique()),
-                              format_func=lambda v: f"센터 {v}")
-    rows = within_week.loc[within_week.center_id == center]
-    meal_id = st.selectbox("메뉴", sorted(rows.meal_id.unique()),
-                           format_func=lambda v: display_meal(v, meals))
-    row = rows.loc[rows.meal_id == meal_id].head(1).copy()
-    if row.empty:
-        st.warning("해당 조건의 예측 자료가 없습니다.")
-        st.stop()
-    src = row.iloc[0]
-    left, middle, right = st.columns([1.2, 1.2, 1])
+
+def store_sales_page(sales: pd.DataFrame):
+    heading("판매 현황 분석","업로드한 기록을 바탕으로 실제 판매량과 매출 흐름을 분석합니다.")
+    x,_=choose_store(sales,"sales_store")
+    covered = float(x.revenue.notna().mean())
+    revenue_ok=has_money(x)
+    avg_day=(x.groupby("date")["revenue"].sum(min_count=1).mean() if revenue_ok else np.nan)
+    metrics([("총 매출액" if revenue_ok else "총 판매수량",money(x.revenue.sum()) if revenue_ok else f"{x.quantity.sum():,.0f}개"),
+            ("판매 기록",f"{len(x):,}행"),("메뉴 수",f"{x.menu.nunique():,}개"),
+            ("일평균 매출" if revenue_ok else "기록된 일수",money(avg_day) if revenue_ok else f"{x.date.nunique()}일")])
+    if 0<covered<1:
+        st.warning("금액 열이 일부 행에만 있어 매출액은 금액이 입력된 기록만 합산했습니다.")
+    if not revenue_ok:
+        st.info("판매단가 또는 매출액 열이 없어 금액 대신 판매수량을 표시합니다. 매출 분석을 보려면 해당 열을 포함해 다시 업로드해 주세요.")
+    st.write("")
+    metric_col="revenue" if revenue_ok else "quantity"
+    label="매출액" if revenue_ok else "판매수량"
+    perweek = x.assign(week_start=x["date"].dt.to_period("W-SUN").dt.start_time).groupby("week_start",as_index=False)[metric_col].sum()
+    f1=go.Figure()
+    f1.add_trace(go.Scatter(x=perweek["week_start"],y=perweek[metric_col],mode="lines+markers",name=label,
+                            line=dict(color=PURPLE,width=3),marker=dict(color=PURPLE,size=7),fill="tozeroy",fillcolor="rgba(173,132,231,.12)"))
+    f1.update_layout(yaxis_title=f"{label} ({'원' if revenue_ok else '개'})",xaxis_title="주간 시작일")
+    bydate=x.groupby("date",as_index=False)[metric_col].sum()
+    bydate["weekday"]=bydate["date"].dt.dayofweek
+    byweekday=bydate.groupby("weekday",as_index=False)[metric_col].mean()
+    byweekday["요일"]=byweekday["weekday"].map(dict(enumerate(list("월화수목금토일"))))
+    f2=px.bar(byweekday,x="요일",y=metric_col,category_orders={"요일":list("월화수목금토일")})
+    f2.update_traces(marker_color=[BLUE,BLUE,BLUE,BLUE,LILAC,PINK,PINK],marker_line_width=0)
+    f2.update_layout(xaxis_title="",yaxis_title=f"평균 {label} ({'원' if revenue_ok else '개'})")
+    top=x.groupby("menu",as_index=False)["quantity"].sum().nlargest(5,"quantity").sort_values("quantity")
+    f3=px.bar(top,x="quantity",y="menu",orientation="h",text="quantity")
+    f3.update_traces(marker_color=["#C6A7EB","#BDA2E8","#A98CE4","#9465D9",PURPLE],texttemplate="%{text:,.0f}",textposition="outside")
+    f3.update_layout(xaxis_title="판매 수량 (개)",yaxis_title="",xaxis_range=[0,float(top.quantity.max())*1.22])
+    a,b=st.columns([1.05,1])
+    with a:chart_card("주간 매출 추이" if revenue_ok else "주간 판매량 추이",f1)
+    with b:chart_card("요일별 평균 매출" if revenue_ok else "요일별 평균 판매량",f2)
+    chart_card("메뉴별 판매 순위 TOP 5",f3,300)
+    st.caption("요일별 평균은 판매 기록이 존재하는 날짜의 일별 합계를 기준으로 계산합니다. 휴무일·기록 누락일은 0원으로 가정하지 않습니다.")
+
+
+def store_menu_page(sales):
+    heading("메뉴 분석","메뉴별 판매수량·매출 기여도를 확인합니다.")
+    x,_=choose_store(sales,"menu_store")
+    agg=x.groupby("menu",as_index=False).agg(판매수량=("quantity","sum"),매출액=("revenue",lambda s:s.sum(min_count=1)))
+    agg=agg.sort_values("판매수량",ascending=False)
+    agg["판매량 비중 (%)"]=(100*agg.판매수량/max(agg.판매수량.sum(),1)).round(1)
+    c1,c2=st.columns([1.05,.95])
+    top=agg.head(5).sort_values("판매수량")
+    bar=px.bar(top,x="판매수량",y="menu",orientation="h",text="판매수량")
+    bar.update_traces(marker_color=[BLUE,"#BFA8E8",LILAC,PINK,PURPLE],texttemplate="%{text:,.0f}",textposition="outside")
+    bar.update_layout(xaxis_title="수량 (개)",yaxis_title="",xaxis_range=[0,float(top.판매수량.max())*1.22])
+    with c1:chart_card("판매량 상위 5개 메뉴",bar)
+    pie=px.pie(agg.head(7),names="menu",values="판매수량",hole=.68,color_discrete_sequence=GRAPH)
+    pie.update_traces(textposition="inside",textinfo="percent")
+    with c2:chart_card("메뉴별 판매 비중",pie)
+    st.markdown("#### 메뉴별 상세 현황")
+    if not has_money(x):
+        agg=agg.drop(columns="매출액")
+        st.info("판매단가 또는 매출액 데이터가 없어서 매출액은 표시하지 않습니다.")
+    st.dataframe(agg.rename(columns={"menu":"메뉴"}),hide_index=True,use_container_width=True)
+
+
+def store_forecast_page(payload):
+    heading("AI 수요 예측","매장 판매 기록으로 학습한 결과를 바탕으로 다음 1주의 메뉴별 판매량을 추정합니다.")
+    report=payload["result"]
+    if report["metrics"]:
+        val=pd.DataFrame(report["metrics"])
+        st.markdown("#### 예측 방법별 검증 성능")
+        st.dataframe(val.style.format({"MAE":"{:.1f}","WAPE (%)":"{:.1f}%"}),hide_index=True,use_container_width=True)
+        st.info(f"검증 기간: 최근 {report['validation_weeks']}주 | 선택된 방식: **{report['model']}**. MAE가 낮을수록 정확합니다.")
+        if report.get("note"):st.caption(report["note"])
+    else:
+        st.warning("기록이 충분하지 않아 AI 모델의 성능을 검증하지 못했습니다. 현재는 최근 4주 평균을 이용한 기준 예측입니다. 16주 이상의 기록을 권장합니다.")
+    st.caption("미래 데이터를 학습에 사용하지 않도록 시간순으로 분리해 검증합니다. 실매장 성과를 보장하지 않습니다.")
+    fut=report["forecast"]
+    x,y=st.columns(2)
+    with x:store=st.selectbox("매장",sorted(fut.store.unique()),key="forecast_store")
+    with y:menu=st.selectbox("메뉴",sorted(fut.loc[fut.store==store,"menu"].unique()),key="forecast_menu")
+    row=fut.loc[(fut.store==store)&(fut.menu==menu)].iloc[0]
+    match=payload["weekly"].loc[(payload["weekly"].store==store)&(payload["weekly"].menu==menu)].tail(16)
+    metrics([("다음 주 예상 판매량",f"{float(row.predicted):,.0f}개"),("예측 방법",row.prediction_method),("기록 주수",f"{int(row.num_weeks)}주")])
+    st.write("")
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=match.week_start,y=match.quantity,mode="lines+markers",name="과거 판매",line=dict(color=PURPLE,width=3)))
+    fig.add_trace(go.Scatter(x=[row.week_start],y=[row.predicted],mode="markers",name="다음 주 예측",marker=dict(color=PINK,size=13,symbol="diamond")))
+    fig.update_layout(xaxis_title="주간 시작일",yaxis_title="판매량 (개)")
+    chart_card(f"{menu} · 실제 판매량과 다음 주 예측",fig,350)
+    st.caption("예측 수치는 참고용이며, 날씨·휴무·행사·영업시간 등 학습되지 않은 조건에 따라 오차가 커질 수 있습니다.")
+
+
+def store_plan_page(payload):
+    heading("운영 계획","예상 판매량과 여유율을 바탕으로 다음 주 준비 수량을 계산합니다.")
+    forecast=payload["result"]["forecast"]
+    left,right=st.columns([1.1,1])
+    with left:chosen=st.selectbox("매장",sorted(forecast.store.unique()),key="plan_store")
+    with right:margin=st.slider("준비 여유율 (%)",0,50,10,5,key="plan_buffer")
+    f=forecast.loc[forecast.store==chosen].copy()
+    f["추천 준비 수량"] = np.ceil(f.predicted*(1+margin/100)).astype(int)
+    f["예상 판매량"] = f.predicted.round(1)
+    f["메뉴"] = f.menu
+    out=f[["메뉴","예상 판매량","추천 준비 수량","prediction_method"]].rename(columns={"prediction_method":"예측 방법"})
+    prices=payload["sales"].loc[payload["sales"].store==chosen].groupby("menu")["unit_price"].median()
+    out["참고 판매단가"] = out["메뉴"].map(prices)
+    out["예상 매출액(참고)"]=(out["예상 판매량"]*out["참고 판매단가"]).round(0)
+    out=out.sort_values("예상 판매량",ascending=False)
+    metrics([("예측 메뉴",f"{len(out)}개"),("예상 판매량 합계",f"{f.predicted.sum():,.0f}개"),("추천 준비 수량 합계",f"{out['추천 준비 수량'].sum():,}개")])
+    st.write("")
+    st.dataframe(out,hide_index=True,use_container_width=True)
+    st.download_button("준비 계획표 CSV 다운로드",data=out.to_csv(index=False).encode("utf-8-sig"),file_name="menuinsight_weekly_plan.csv",mime="text/csv",type="primary")
+    st.info("추천 준비 수량은 예측 판매량에 설정한 여유율을 적용한 값이며, AI가 계산한 최적 재고량은 아닙니다. 참고 예상 매출액은 최근 판매단가가 유지된다는 가정입니다.")
+
+
+def kaggle_sales_page(summary):
+    heading("공개 데이터 판매 현황","Kaggle 원본의 주간 주문량과 주문액 추정치를 표시합니다.")
+    metrics([("주문 기록",f"{summary['rows']:,}행"),("주문 수량 합계",f"{summary['volume']:,.0f}개"),
+             ("판매센터",f"{summary['centers']}곳"),("메뉴 종류",f"{summary['meals']}개")])
+    st.write("")
+    wk=summary["weekly"]
+    f=px.line(wk,x="week",y="order_value",markers=True)
+    f.update_traces(line_color=PURPLE,line_width=3,marker_color=PURPLE)
+    f.update_layout(xaxis_title="데이터 주차",yaxis_title="가격 × 주문수량 (원본 가격 단위)")
+    chart_card("주간 주문액 추정 추이",f)
+    st.info("Kaggle 데이터에는 날짜 대신 주차 정보만 있으므로 **요일별 평균 매출은 계산할 수 없습니다.** 또한 주문액 추정치는 주문수량 × 주문가격이며 실제 결제 매출액과 다를 수 있습니다.")
+    items=summary["menu"].nlargest(5,"quantity").copy()
+    items["display"] = items.apply(lambda r:f"메뉴 {int(r.meal_id)} · {r.category}",axis=1)
+    f2=px.bar(items.sort_values("quantity"),x="quantity",y="display",orientation="h",text="quantity")
+    f2.update_traces(marker_color=PURPLE,texttemplate="%{text:,.0f}",textposition="outside")
+    f2.update_layout(xaxis_title="주문 수량 (개)",yaxis_title="",xaxis_range=[0,float(items.quantity.max())*1.2])
+    chart_card("메뉴별 주문량 TOP 5",f2,310)
+
+
+def kaggle_menu_page(summary):
+    heading("메뉴 분석","원본에는 실제 음식명이 아닌 메뉴 코드·분류만 제공됩니다.")
+    items=summary["menu"].copy().sort_values("quantity",ascending=False)
+    items["메뉴"] = items.apply(lambda r: f"{int(r.meal_id)} · {r.category} / {r.cuisine}",axis=1)
+    items["점유율 (%)"] = (items.quantity/max(items.quantity.sum(),1)*100).round(2)
+    st.dataframe(items[["메뉴","quantity","점유율 (%)"]].rename(columns={"quantity":"총 주문수량"}),hide_index=True,use_container_width=True)
+
+
+def kaggle_predict_page(summary):
+    heading("AI 수요 예측","사전 학습된 LightGBM 모델로 Kaggle의 향후 주간 주문량을 예측합니다.")
+    report=kaggle_validation()
+    st.dataframe(pd.DataFrame(report["methods"])[["name","MAE","RMSE","WAPE"]].rename(columns={"name":"모델","WAPE":"WAPE (%)"}),hide_index=True,use_container_width=True)
+    st.caption("검증: 136~145주차, 테스트 데이터 146~155주차는 실제 주문수량이 공개되지 않아 실제 오차 확인이 불가능합니다.")
+    test=kaggle_future()
+    a,b,c=st.columns(3)
+    with a:w=st.selectbox("예측 주차",sorted(test.week.unique()),key="k_week")
+    t=test.loc[test.week==w]
+    with b:center=st.selectbox("센터",sorted(t.center_id.unique()),key="k_center")
+    t=t.loc[t.center_id==center]
+    with c:meal=st.selectbox("메뉴 코드",sorted(t.meal_id.unique()),key="k_meal")
+    row=t.loc[t.meal_id==meal].head(1).copy()
+    predicted=float(predict_counts(kaggle_model(),row)[0])
+    metrics([("예상 주문량",f"{predicted:,.0f}개"),("예측 주차",f"{w}주"),("사용 모델","LightGBM")])
+    st.caption("메뉴 코드는 Kaggle 제공 식별값이며, 특정 국내 음식점의 판매량을 예측하는 결과가 아닙니다.")
+
+
+def kaggle_plan_page():
+    heading("운영 계획","Kaggle 센터별 예측 주문량에 여유율을 적용한 교육용 계획입니다.")
+    data=kaggle_future()
+    a,b,c=st.columns(3)
+    with a:w=st.selectbox("주차",sorted(data.week.unique()),key="kp_week")
+    subset=data.loc[data.week==w]
+    with b:center=st.selectbox("센터",sorted(subset.center_id.unique()),key="kp_center")
+    with c:buffer=st.slider("여유율 (%)",0,50,10,5,key="kp_buffer")
+    plan=subset.loc[subset.center_id==center].copy()
+    plan["예상 주문량"] = predict_counts(kaggle_model(),plan)
+    plan["추천 준비 수량"] = np.ceil(plan["예상 주문량"]*(1+buffer/100)).astype(int)
+    table=plan[["meal_id","category","cuisine","예상 주문량","추천 준비 수량"]].rename(columns={"meal_id":"메뉴 코드","category":"분류","cuisine":"음식 유형"})
+    table["예상 주문량"] = table["예상 주문량"].round(1)
+    st.dataframe(table.sort_values("예상 주문량",ascending=False),hide_index=True,use_container_width=True)
+    st.download_button("Kaggle 주간 준비 계획 CSV",table.to_csv(index=False).encode("utf-8-sig"),file_name="kaggle_weekly_plan.csv",mime="text/csv")
+    st.caption("추천 준비 수량은 사용자가 설정한 여유율을 반영한 단순 계산값이며, 재고 최적화 결과가 아닙니다.")
+
+
+def guide():
+    heading("이용 안내","판매 데이터 업로드부터 AI 예측까지")
+    feature("① 데이터 선택", "매장 판매 기록을 업로드하거나 Kaggle 공개 데이터로 체험할 수 있습니다.","blue")
+    feature("② 매출 분석", "매장 데이터의 날짜·메뉴·판매수량을 분석하며 판매단가 또는 매출액이 있으면 매출 그래프도 제공합니다.","pink")
+    feature("③ 수요 예측", "과거 주간 판매 기록을 이용해 다음 1주의 판매량을 예측합니다. 충분한 기록이 있을 때 AI와 단순 평균을 비교합니다.")
+    feature("④ 준비 계획", "예측 판매수량에 설정한 여유율을 곱해 계획표를 만들어 내려받습니다.","blue")
+    st.markdown("#### 판매 데이터 예시")
+    st.dataframe(pd.DataFrame({"날짜":["2026-10-01","2026-10-01","2026-10-02"],"메뉴명":["김치볶음밥","돈가스","김치볶음밥"],"판매수량":[20,16,23],"판매단가":[9500,11000,9500],"매장명":["1호점"]*3}),hide_index=True,use_container_width=True)
+    st.info("일별 데이터에 가격·매출 정보가 있으면 요일별 평균 매출을 표시합니다. Kaggle은 주차 데이터라 요일 분석을 제공하지 않습니다.")
+
+
+def home_upload():
+    heading("판매 데이터 불러오기","데이터를 불러온 뒤에만 매출 그래프와 예측 결과가 나타납니다.")
+    left,right=st.columns([1.1,.9])
+    if source_id=="kaggle":
+        with left:feature("Kaggle 공개 데이터로 체험", "Food Demand Forecasting 공개 데이터를 불러와 센터·메뉴별 주문량을 분석합니다.","blue")
+        with right:feature("주의", "원본은 주차별 데이터이며 요일별 매출을 분석하거나 실제 개별 음식점에 그대로 적용할 수 없습니다.","pink")
+        if st.button("예시 데이터 불러오기",type="primary",use_container_width=True):
+            missing=[p for p in [DATA_DIR/"train.csv",DATA_DIR/"test.csv",DATA_DIR/"meal_info.csv",DATA_DIR/"fulfilment_center_info.csv",MODEL_DIR/"order_model.joblib",MODEL_DIR/"validation_report.json"] if not p.exists()]
+            if missing:
+                st.error("Kaggle 데이터·모델 파일이 누락되어 있습니다: "+", ".join(p.name for p in missing))
+            else:
+                with st.spinner("Kaggle 원본을 불러오고 있습니다..."): kaggle_summary()
+                st.session_state["active_source"]="kaggle"
+                go_to("판매 현황 분석")
+        return
     with left:
-        checkout = st.number_input("예정 판매가격", min_value=0.01, max_value=100_000.0,
-                                   value=float(src.checkout_price), step=1.0,
-                                   key=f"price_{chosen_week}_{center}_{meal_id}")
-    with middle:
-        promo = st.toggle("이메일 프로모션", value=bool(src.emailer_for_promotion),
-                          key=f"promo_{chosen_week}_{center}_{meal_id}")
-        featured = st.toggle("홈페이지 노출", value=bool(src.homepage_featured),
-                             key=f"featured_{chosen_week}_{center}_{meal_id}")
+        feature("매장 판매 기록 업로드","날짜·메뉴·판매수량·판매단가를 포함한 CSV 또는 엑셀 파일로 직접 분석합니다.","blue")
     with right:
-        buffer = st.slider("준비 여유율 (%)", min_value=0, max_value=50, value=10, step=5)
-    row.loc[:, "checkout_price"] = checkout
-    row.loc[:, "emailer_for_promotion"] = int(promo)
-    row.loc[:, "homepage_featured"] = int(featured)
-    predicted = float(predict_counts(model_data(), row)[0])
-    planned = ceil(predicted * (1 + buffer / 100))
-    st.markdown("#### 예측 결과")
-    m1, m2, m3 = st.columns(3)
-    m1.metric("AI 예상 주문량", f"{predicted:,.0f}개")
-    m2.metric("추천 준비 수량", f"{planned:,}개")
-    m3.metric("추가 준비 여유", f"{planned - ceil(predicted):,}개")
-    matched = train.loc[(train.center_id == center) & (train.meal_id == meal_id)]
-    history = matched.groupby("week", as_index=False)["num_orders"].sum().tail(20)
-    if not history.empty:
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(x=history.week, y=history.num_orders, name="과거 실제 주문량",
-                                 mode="lines+markers", line=dict(color=PRIMARY, width=3)))
-        fig.add_trace(go.Scatter(x=[chosen_week], y=[predicted], name="선택 주차 AI 예측",
-                                 mode="markers", marker=dict(color="#EF916C", size=15, symbol="diamond")))
-        fig.update_layout(xaxis_title="주차", yaxis_title="주문 수량(개)")
-        st.plotly_chart(style_plot(fig, 360), use_container_width=True)
-    st.markdown('<div class="info-strip"><b>운영 시뮬레이션</b><br>추천 준비 수량 = AI 예상 주문량 × (1 + 여유율). 예측 오차가 있을 수 있으며, 여유율은 운영자가 설정하는 가정값입니다. 가격·프로모션 값을 바꿔 보는 기능은 조건별 예측 비교일 뿐, 가격 변경의 인과적 효과를 보장하지 않습니다.</div>', unsafe_allow_html=True)
+        feature("예시 데이터로 미리 체험","실제 판매 기록이 없다면 가상의 음식점 판매 데이터를 이용할 수 있습니다.","pink")
+    mode=st.radio("데이터 준비 방식",["판매 파일 업로드","가상 음식점 데이터 체험"],horizontal=True,key="store_input_mode")
+    sample=demo_store_csv()
+    if mode=="판매 파일 업로드":
+        col1,col2=st.columns([1.25,.75])
+        with col1: file=st.file_uploader("판매 기록 파일 (CSV / XLSX)",type=["csv","xlsx"],key="store_file",help="파일당 18MB 이하, 한 행은 날짜별 메뉴 판매기록")
+        with col2: st.download_button("업로드 형식 예시 다운로드",sample,file_name="판매기록_예시.csv",mime="text/csv",use_container_width=True)
+        if file is None:
+            st.markdown('<div class="notice">판매 데이터를 업로드해 주세요. 실제 데이터가 없다면 <b>가상 음식점 데이터 체험</b>을 선택해 볼 수 있습니다.</div>',unsafe_allow_html=True)
+            return
+        content,name=file.getvalue(),file.name
+    else:
+        st.info("가상의 음식점 판매 기록입니다. 매출·AI 예측을 시연하기 위한 합성 데이터이며 실제 업체 기록이 아닙니다.")
+        st.download_button("가상 음식점 CSV 다운로드",sample,file_name="가상음식점_샘플.csv",mime="text/csv")
+        content,name=sample,"가상음식점_샘플.csv"
+    digest=hashlib.sha256(content+name.encode()).hexdigest()
+    try:raw=read_uploaded(content,name)
+    except Exception as exc:
+        st.error(f"파일 확인 실패: {exc}")
+        return
+    if raw.empty:
+        st.error("파일에 데이터가 없습니다.")
+        return
+    heading("데이터 열 연결","자동으로 찾은 열이 올바른지 확인하세요. 판매단가 또는 매출액이 있어야 매출 그래프를 그릴 수 있습니다.")
+    cols=list(raw.columns)
+    options=["(선택 안 함)"]+cols
+    guessed={k:guess_column(cols,k) for k in ["date","menu","quantity","price","revenue","store"]}
+    with st.form("mapping_"+digest[:15]):
+        a,b,c=st.columns(3)
+        def choose(where,label,k):
+            with where:
+                default=guessed[k]
+                return st.selectbox(label,options,index=options.index(default) if default is not None else 0)
+        date=choose(a,"날짜 열 *","date")
+        menu=choose(b,"메뉴 열 *","menu")
+        qty=choose(c,"판매수량 열 *","quantity")
+        d,e,f=st.columns(3)
+        price=choose(d,"판매단가 열","price")
+        revenue=choose(e,"매출액 열","revenue")
+        store=choose(f,"매장명 열","store")
+        drop=st.checkbox("마지막 주가 아직 완료되지 않았다면 예측 학습에서 제외",value=False)
+        submitted=st.form_submit_button("분석 시작하기",type="primary",use_container_width=True)
+    with st.expander("업로드 데이터 미리보기"):
+        st.dataframe(raw.head(10),hide_index=True,use_container_width=True)
+    if not submitted:return
+    mapping={k:(None if v=="(선택 안 함)" else v) for k,v in {"date":date,"menu":menu,"quantity":qty,"price":price,"revenue":revenue,"store":store}.items()}
+    try:
+        with st.spinner("판매 내역을 정리하고 예측 모델을 검증하는 중입니다..."):
+            sales,prep=normalize_sales(raw,mapping)
+            if sales["date"].nunique()<14:
+                st.warning("날짜 기록이 많지 않습니다. 장기간의 판매 자료를 사용해야 수요 예측이 안정적입니다.")
+            weekly,weekinfo=prepare_weekly(sales,drop)
+            if weekly.group.nunique()>180 or len(weekly)>28000:
+                raise ValueError("매장·메뉴 조합 또는 주간 행이 너무 많습니다. 분석 대상을 줄여 업로드해 주세요.")
+            model_out=fit_and_predict(weekly)
+    except Exception as exc:
+        st.error(f"분석을 완료하지 못했어요: {exc}")
+        return
+    st.session_state["store_analysis"]={"sales":sales,"weekly":weekly,"result":model_out,
+                                         "prep":prep,"weekinfo":weekinfo,"digest":digest,"sample":mode!="판매 파일 업로드"}
+    st.session_state["active_source"]="store"
+    go_to("판매 현황 분석")
 
-elif page == "주간 준비 계획":
-    section("판매센터 주간 준비 계획", "해당 주차에 판매가 예정된 모든 메뉴의 준비 수량을 한 번에 계산합니다.")
-    a, b, c = st.columns(3)
-    with a:
-        chosen_week = st.selectbox("계획 주차", sorted(test.week.unique()), index=0)
-    subset_w = test.loc[test.week == chosen_week]
-    with b:
-        center = st.selectbox("판매센터", sorted(subset_w.center_id.unique()),
-                              format_func=lambda v: f"센터 {v}")
-    with c:
-        buffer = st.slider("준비 여유율 (%)", 0, 50, 10, step=5)
-    selected = subset_w.loc[subset_w.center_id == center].copy()
-    if selected.empty:
-        st.warning("선택한 센터의 예측 자료가 없습니다.")
-        st.stop()
-    selected["예상 주문량"] = predict_counts(model_data(), selected)
-    selected["추천 준비량"] = np.ceil(selected["예상 주문량"] * (1 + buffer / 100)).astype(int)
-    selected["메뉴"] = selected["meal_id"].astype(str) + " · " + selected["category"].fillna("-") + " / " + selected["cuisine"].fillna("-")
-    st.markdown("#### 추천 준비 계획 요약")
-    m1, m2, m3 = st.columns(3)
-    m1.metric("예측 메뉴 수", f"{len(selected)}개")
-    m2.metric("주간 예상 주문량 합계", f"{selected['예상 주문량'].sum():,.0f}개")
-    m3.metric("권장 준비 수량 합계", f"{selected['추천 준비량'].sum():,}개")
-    output = selected[["week", "center_id", "meal_id", "category", "cuisine", "checkout_price",
-                       "base_price", "emailer_for_promotion", "homepage_featured", "예상 주문량", "추천 준비량"]].copy()
-    output["예상 주문량"] = output["예상 주문량"].round(1)
-    output = output.sort_values("예상 주문량", ascending=False)
-    st.dataframe(output.rename(columns={"week": "주차", "center_id": "센터", "meal_id": "메뉴 코드",
-                                  "category": "분류", "cuisine": "종류", "checkout_price": "예정 판매가",
-                                  "base_price": "기준가", "emailer_for_promotion": "이메일 홍보",
-                                  "homepage_featured": "메인 노출"}),
-                 hide_index=True, use_container_width=True)
-    st.download_button("📥 준비 계획표 CSV 다운로드", data=output.to_csv(index=False).encode("utf-8-sig"),
-                       file_name=f"weekly_plan_{chosen_week}_center_{center}.csv", mime="text/csv", type="primary")
-    display = selected.nlargest(10, "예상 주문량").sort_values("예상 주문량")
-    fig = px.bar(display, x="예상 주문량", y="메뉴", orientation="h",
-                 labels={"예상 주문량": "예상 주문량(개)"})
-    fig.update_traces(marker_color="#E88469")
-    st.plotly_chart(style_plot(fig, 390), use_container_width=True)
-    st.caption("권장 준비량은 예측치와 지정한 여유율로 계산한 계획 수치입니다. 실재고·유통기한·폐기비용·식재료 소요량을 반영한 최적화 결과는 아닙니다.")
 
-st.markdown('<div class="slim-rule"></div>', unsafe_allow_html=True)
-st.caption("메뉴인사이트 · Kaggle 예시 모드 | 예측 결과는 교육용 참고 자료입니다.")
+if page=="이용 안내":
+    guide()
+elif page=="홈" or not ready:
+    if page!="홈" and not ready:
+        st.info("먼저 홈에서 판매 파일을 업로드하거나 예시 데이터를 불러와 주세요. 데이터를 분석하기 전에는 그래프가 표시되지 않습니다.")
+    home_upload()
+    if ready:
+        st.divider()
+        heading("분석 데이터 준비 완료","왼쪽 메뉴에서 판매 현황·수요 예측·운영 계획을 확인하세요.")
+        a,b=st.columns(2)
+        with a:
+            if st.button("판매 현황 보기",use_container_width=True):go_to("판매 현황 분석")
+        with b:
+            if st.button("AI 수요 예측 보기",use_container_width=True):go_to("AI 수요 예측")
+elif source_id=="store":
+    payload=st.session_state["store_analysis"]
+    sales=payload["sales"]
+    if payload["sample"]:
+        st.caption("현재 화면은 실제 업체가 아닌 가상의 음식점 판매 데이터를 사용합니다.")
+    if page=="판매 현황 분석":store_sales_page(sales)
+    elif page=="메뉴 분석":store_menu_page(sales)
+    elif page=="AI 수요 예측":store_forecast_page(payload)
+    elif page=="운영 계획":store_plan_page(payload)
+else:
+    summary=kaggle_summary()
+    st.caption("Kaggle Food Demand Forecasting · 공개된 과거 주간 주문 데이터 체험")
+    if page=="판매 현황 분석":kaggle_sales_page(summary)
+    elif page=="메뉴 분석":kaggle_menu_page(summary)
+    elif page=="AI 수요 예측":kaggle_predict_page(summary)
+    elif page=="운영 계획":kaggle_plan_page()
+
+st.markdown("<div style='height:20px'></div>",unsafe_allow_html=True)
+st.caption("메뉴인사이트 | 공개 데이터와 가상 데이터 체험 결과는 교육용 참고 정보입니다. 예측에는 불확실성이 있습니다.")
