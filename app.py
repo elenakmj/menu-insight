@@ -6,6 +6,7 @@ Kaggle reference source: Restaurant Sales – Dirty Data for Cleaning Training.
 from __future__ import annotations
 import base64
 import io
+import html
 import math
 from pathlib import Path
 import pandas as pd
@@ -18,7 +19,7 @@ from restaurant_core import (
 )
 
 st.set_page_config(page_title='메뉴인사이트 | AI 음식점 판매 분석',page_icon='🍽️',layout='wide',initial_sidebar_state='expanded')
-PURPLE='#7138C8'; DEEP='#3B176F'; PINK='#ED82C6'; BLUE='#8FC9F8'; SOFT='#F7F4FF'
+PURPLE='#8856D7'; DEEP='#34215F'; PINK='#E969B5'; BLUE='#5FA5ED'; SOFT='#F7F4FF'
 
 st.markdown('''<style>
 :root{--brand:#7138C8;--ink:#2F2250;--muted:#6C607F}
@@ -62,6 +63,52 @@ h3{font-size:1.1rem!important}
 .note-small{color:#857994;font-size:.82rem}
 hr{border-color:#E6E0F1!important}
 @media(max-width:860px){.hero{padding:20px}.hero img{display:none}.hero h1{font-size:1.8rem!important}}
+
+/* A: bright lavender, sky and rose — 1st rank is rose, 2–5 violet shades */
+[data-testid="stAppViewContainer"]{background:#FDFDFF!important}
+[data-testid="stSidebar"]{background:linear-gradient(165deg,#F8F7FF 0%,#F4F1FF 55%,#F7F7FF 100%)!important}
+[data-testid="stSidebar"] .stButton button[kind="primary"]{background:linear-gradient(105deg,#8054CF,#A16AE9)!important;color:#FFF!important;border:0!important}
+[data-testid="stSidebar"] .stButton button[kind="primary"] *{color:#FFF!important}
+.stButton button[kind="primary"],.stDownloadButton button[kind="primary"]{background:linear-gradient(95deg,#8656D0,#A46BE4)!important;color:white!important;border:0!important}
+.stButton button[kind="primary"] *, .stDownloadButton button[kind="primary"] * {color:#FFF!important}
+.stButton button[kind="secondary"] {color:#573B8A!important}
+.stButton button[kind="secondary"] *{color:#573B8A!important}
+.stButton button {font-weight:700;min-height:39px}
+.brand{color:#2F225F}
+.hero{background:linear-gradient(110deg,#FFFFFF 0%,#F4F8FF 35%,#F9EDF9 72%,#F3EBFF 100%);border:1px solid #ECE6F9}
+.hero-label{background:#F2E5FF;color:#7342BE}
+.hero p{color:#51476F}
+[data-testid="stMetric"]{border-color:#E9E4F6}
+.dashboard-title{font-size:1.18rem;font-weight:850;color:#30224C;margin:4px 0 12px}
+.dashboard-caption{color:#726885;font-size:.83rem;margin-top:-4px;margin-bottom:9px}
+.stat-card{min-height:126px;border-radius:17px;padding:18px 19px;border:1px solid rgba(155,134,196,.11);margin-bottom:12px;box-shadow:0 6px 20px rgba(76,40,125,.035)}
+.stat-card .stat-label{color:#5D5176;font-size:.91rem;font-weight:700;margin-bottom:9px}
+.stat-card .stat-value{color:#30235D;font-size:clamp(1.05rem,1.75vw,1.58rem);font-weight:850;line-height:1.3;overflow-wrap:anywhere;letter-spacing:-.4px}
+.stat-card .stat-sub{color:#756A8C;font-size:.76rem;margin-top:6px}
+.stat-blue{background:linear-gradient(130deg,#EFF7FF,#E6F2FE)}
+.stat-pink{background:linear-gradient(130deg,#FFF4FB,#FCE7F5)}
+.stat-purple{background:linear-gradient(130deg,#FAF6FF,#F0E9FF)}
+.stat-ice{background:linear-gradient(130deg,#F1FBFF,#EAF5FF)}
+.rank-card{background:#FFF;border:1px solid #ECE7F7;border-radius:16px;padding:16px 17px 13px;min-height:337px;box-shadow:0 5px 18px rgba(66,39,125,.03)}
+.rank-title{font-size:1.09rem;font-weight:850;color:#362453;margin-bottom:5px}
+.rank-sub{font-size:.76rem;color:#786F8C;margin-bottom:18px}
+.rank-row{display:flex;align-items:center;gap:9px;margin:0 0 15px;min-width:0}
+.rank-badge{width:25px;height:25px;border-radius:50%;background:#EEE7FC;color:#704CBA;flex-shrink:0;display:grid;place-items:center;font-size:.78rem;font-weight:850}
+.rank-badge.best{background:#FFE5F1;color:#DC3C8D}
+.rank-name{font-size:.78rem;font-weight:700;color:#342850;max-width:118px;width:31%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-bar-track{height:17px;border-radius:5px;background:#F3F0FB;flex:1;min-width:35px;overflow:hidden}
+.rank-bar-fill{height:100%;border-radius:5px;min-width:3px}
+.rank-number{width:68px;flex-shrink:0;text-align:right;color:#41345F;font-weight:750;font-size:.79rem}
+.rank-note{font-size:.77rem;color:#786F8C;margin-top:10px}
+.insight-card{border:1px solid #E9E5F4;border-radius:15px;padding:15px 16px;min-height:112px;margin:12px 0 14px;background:linear-gradient(125deg,#FFF,#F8F6FE)}
+.insight-card.blue{background:linear-gradient(125deg,#FFF,#EDF6FE)}
+.insight-card.pink{background:linear-gradient(125deg,#FFF,#FFF0F8)}
+.insight-card h4{font-size:.91rem;color:#5C3D93;margin:0 0 8px!important}
+.insight-card p{font-size:.87rem;color:#4A4166;line-height:1.55;margin:0}
+.login-heading{padding:16px 0 7px;max-width:650px;margin:0 auto;}
+.login-heading h2{font-size:1.9rem!important;margin:7px 0}
+.login-heading p{color:#716581;font-size:.98rem;margin:0 0 12px}
+@media(max-width:1150px){.rank-name{width:30%;font-size:.71rem}.rank-number{width:53px;font-size:.73rem}}
 </style>''',unsafe_allow_html=True)
 
 # Password is stored only in Streamlit Community Cloud Secrets, never in GitHub.
@@ -74,8 +121,7 @@ if not _secret_password:
     st.error('배포 설정에서 Streamlit Secrets에 APP_PASSWORD를 먼저 등록해 주세요.')
     st.stop()
 if not st.session_state.get('is_authenticated', False):
-    st.markdown('### 🔐 메뉴인사이트 접속')
-    st.caption('교수님 과제용 웹앱입니다. 비밀번호를 입력하면 분석 화면을 이용할 수 있어요.')
+    st.markdown('<div class="login-heading"><span class="login-icon">♧</span><h2>메뉴인사이트</h2><p>판매 분석과 수요 예측을 시작하려면 비밀번호를 입력해 주세요.</p></div>',unsafe_allow_html=True)
     with st.form('login_form'):
         _entered_password = st.text_input('비밀번호', type='password')
         _login = st.form_submit_button('입장하기',type='primary',use_container_width=True)
@@ -98,7 +144,7 @@ if 'quality' not in st.session_state: st.session_state.quality={}
 if 'forecast' not in st.session_state: st.session_state.forecast=None
 if 'store' not in st.session_state: st.session_state.store=None
 
-pages=['🏠 홈','📊 판매 현황 분석','🍽️ 메뉴 분석','✨ AI 수요 예측','📅 운영 계획','📘 이용 안내']
+pages=['🏠 홈','📘 이용 안내','📊 판매 현황 분석','🍽️ 메뉴 분석','✨ AI 수요 예측','📅 운영 계획']
 for p in pages:
     if st.sidebar.button(p,key='nav_'+p,type='primary' if st.session_state.page==p else 'secondary',use_container_width=True):
         st.session_state.page=p
@@ -152,7 +198,7 @@ def store_data():
 def fmt_cash(value):
     if pd.isna(value): return '자료 없음'
     currency='₩' if st.session_state.source and '매장 파일' in st.session_state.source else '자료 통화'
-    return (f'₩{value:,.0f}' if currency=='₩' else f'{value:,.0f} (원본 단위)')
+    return (f'₩{value:,.0f}' if currency=='₩' else f'{value:,.0f}')
 
 def data_status(df):
     left,right=st.columns([3,1])
@@ -213,41 +259,92 @@ if st.session_state.page=='🏠 홈':
                 if st.button('이동하기',key=page,use_container_width=True):st.session_state.page=page;st.rerun()
 
 elif st.session_state.page=='📊 판매 현황 분석':
-    hero('판매 현황 분석','불러온 기록을 바탕으로 매출 흐름과 인기 메뉴를 살펴보세요.')
+    hero('판매 현황 분석','주간 매출과 요일별 차이, 인기 메뉴를 한눈에 확인하세요.')
     if st.session_state.data is None: no_data()
     else:
         df=store_data();data_status(df)
-        n_rev=df['매출액'].notna().sum()>0
-        days=daily_summary(df)
-        c1,c2,c3,c4=st.columns(4)
-        c1.metric('총 매출액',fmt_cash(df['매출액'].sum(min_count=1)))
-        c2.metric('총 판매 수량',f"{df['판매수량'].sum():,}개")
-        c3.metric('분석 메뉴',f"{df['메뉴명'].nunique():,}종")
-        c4.metric('기록된 날짜',f"{days['날짜'].nunique():,}일")
-        a,b=st.columns(2,gap='large')
-        with a:
-            st.markdown('### 📈 주간 매출 추이' if n_rev else '### 📈 주간 판매량 추이')
-            w=weekly_revenue(df)
-            y='매출액' if n_rev else '판매수량'
-            fig=px.line(w,x='날짜',y=y,markers=True,color_discrete_sequence=[PURPLE],labels={'날짜':'주간(일요일 종료)',y:'금액(원본 단위)' if n_rev and 'Kaggle' in st.session_state.source else y})
-            fig.update_traces(line_width=3,marker_size=7,fill='tozeroy',fillcolor='rgba(113,56,200,.08)')
-            fig.update_layout(height=340,margin=dict(l=8,r=8,t=22,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',font=dict(color='#45376B'),showlegend=False)
-            st.plotly_chart(fig,use_container_width=True)
-        with b:
-            st.markdown('### 📊 요일별 평균 매출')
-            if n_rev:
-                wday=weekday_revenue(df)
-                fig=px.bar(wday,x='요일',y='매출액',color='요일',color_discrete_sequence=[PURPLE,'#9971DF',BLUE,'#C1B1F4',PINK,'#E6B5E3','#A9D6F7'])
-                fig.update_layout(height=340,margin=dict(l=8,r=8,t=22,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',showlegend=False)
-                st.plotly_chart(fig,use_container_width=True)
-            else:
-                st.info('판매단가 또는 매출액이 없는 파일입니다. 매출 자료를 추가하면 요일별 평균 매출이 표시돼요.')
-        st.markdown('### 🏆 메뉴별 판매 순위 TOP 5')
-        best=menu_summary(df).head(5)
-        fig=px.bar(best.iloc[::-1],x='판매수량',y='메뉴명',orientation='h',text='판매수량',color_discrete_sequence=[PURPLE])
-        fig.update_traces(texttemplate='%{text:,.0f}개',textposition='outside')
-        fig.update_layout(height=310,margin=dict(l=10,r=100,t=14,b=10),plot_bgcolor='#FFF',paper_bgcolor='#FFF',xaxis_title='판매량 (개)',yaxis_title='')
-        st.plotly_chart(fig,use_container_width=True)
+        has_revenue=bool(df['매출액'].notna().any())
+        daily=daily_summary(df)
+        total_revenue=df['매출액'].sum(min_count=1)
+        def stat_card(label,value,desc,tone):
+            st.markdown(f'<div class="stat-card stat-{tone}"><div class="stat-label">{html.escape(str(label))}</div><div class="stat-value">{html.escape(str(value))}</div><div class="stat-sub">{html.escape(str(desc))}</div></div>',unsafe_allow_html=True)
+        cols=st.columns(4,gap='small')
+        with cols[0]:
+            stat_card('총 매출액',f'{total_revenue:,.0f}' if has_revenue else '자료 없음', '원본 통화 단위' if 'Kaggle' in st.session_state.source else '원', 'pink')
+        with cols[1]:stat_card('총 판매 수량',f"{df['판매수량'].sum():,}개",'분석 기간 합계','blue')
+        with cols[2]:stat_card('분석 메뉴 수',f"{df['메뉴명'].nunique():,}종",'판매 기록이 있는 메뉴','purple')
+        with cols[3]:stat_card('기록된 날짜',f"{daily['날짜'].nunique():,}일",'매장 판매 기록 기준','ice')
+        st.markdown('<div class="dashboard-title">판매 흐름 한눈에 보기</div>',unsafe_allow_html=True)
+        col_trend,col_weekday,col_rank=st.columns([1.05,1.0,1.05],gap='medium')
+        with col_trend:
+            with st.container(border=True):
+                st.markdown('#### 📈 주간 매출 추이' if has_revenue else '#### 📈 주간 판매량 추이')
+                view=st.selectbox('조회 기간',['최근 8주','최근 12주','전체 기간'],key='sales_range',label_visibility='collapsed')
+                w=weekly_revenue(df)
+                selected=w.tail(8) if view=='최근 8주' else w.tail(12) if view=='최근 12주' else w
+                measure='매출액' if has_revenue else '판매수량'
+                fig=go.Figure()
+                fig.add_trace(go.Scatter(x=selected['날짜'],y=selected[measure],mode='lines+markers',line=dict(color='#609DEA',width=3),marker=dict(color='#609DEA',size=7),fill='tozeroy',fillcolor='rgba(130,193,252,.16)',hovertemplate='%{x|%m/%d}<br>%{y:,.0f}<extra></extra>'))
+                fig.update_layout(height=270,margin=dict(l=12,r=12,t=14,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',font=dict(color='#504466',size=11),showlegend=False)
+                fig.update_xaxes(tickformat='%m/%d',showgrid=False,title=None,tickfont=dict(size=10))
+                fig.update_yaxes(title=None,gridcolor='#F0ECF7',zeroline=False,tickfont=dict(size=10))
+                st.plotly_chart(fig,use_container_width=True,config={'displayModeBar':False})
+                if 'Kaggle' in st.session_state.source and has_revenue:
+                    st.caption('매출액은 원본 데이터의 금액 단위로 표시됩니다.')
+        with col_weekday:
+            with st.container(border=True):
+                st.markdown('#### 📊 요일별 평균 매출' if has_revenue else '#### 📊 요일별 평균 판매량')
+                if has_revenue:
+                    wd=weekday_revenue(df)
+                    avgcol='매출액'
+                else:
+                    days= daily.copy();days['요일번호']=days['날짜'].dt.weekday
+                    wd=days.groupby('요일번호',as_index=False)['판매수량'].mean().set_index('요일번호').reindex(range(7)).reset_index()
+                    wd['요일']=['월','화','수','목','금','토','일']
+                    avgcol='판매수량'
+                avg_palette=['#91C6F7','#78B2F0','#A8C8F4','#B4A1EE','#C9A4E8','#EB89C7','#D59DDE']
+                chart=go.Figure()
+                chart.add_trace(go.Bar(x=wd['요일'],y=wd[avgcol],marker_color=avg_palette,hovertemplate='%{x}요일<br>%{y:,.0f}<extra></extra>'))
+                chart.update_layout(height=320,margin=dict(l=12,r=9,t=26,b=8),plot_bgcolor='#FFF',paper_bgcolor='#FFF',font=dict(color='#504466',size=11),showlegend=False)
+                chart.update_xaxes(title=None,showgrid=False,tickfont=dict(size=11))
+                chart.update_yaxes(title=None,gridcolor='#F0ECF7',zeroline=False,tickfont=dict(size=10))
+                st.plotly_chart(chart,use_container_width=True,config={'displayModeBar':False})
+        with col_rank:
+            best=menu_summary(df).head(5)
+            max_count=max(1,int(best['판매수량'].max())) if not best.empty else 1
+            ranks=[]
+            fills=['#EA4D9D','#8155D5','#9972E2','#B399EC','#CEC0F5']
+            for rank,(_,row) in enumerate(best.iterrows(),start=1):
+                value=int(row['판매수량'])
+                fraction=100*value/max_count
+                name=html.escape(str(row['메뉴명']),quote=True)
+                ranks.append(f'<div class="rank-row"><span class="rank-badge {"best" if rank==1 else ""}">{"★" if rank==1 else rank}</span><span class="rank-name" title="{name}">{name}</span><span class="rank-bar-track"><span class="rank-bar-fill" style="display:block;width:{fraction:.2f}%;background:{fills[min(rank-1,4)]}"></span></span><span class="rank-number">{value:,}개</span></div>')
+            markup='<div class="rank-card"><div class="rank-title">🏆 메뉴별 판매 순위 TOP 5</div><div class="rank-sub">가장 많이 팔린 메뉴 순서 · 1위 핑크 강조</div>'+''.join(ranks)+'<div class="rank-note">판매수량 기준 · 메뉴명을 올리면 전체 이름이 표시됩니다.</div></div>'
+            st.markdown(markup,unsafe_allow_html=True)
+        st.markdown('<div class="dashboard-title">데이터에서 찾은 운영 포인트</div>',unsafe_allow_html=True)
+        ins=st.columns(3,gap='small')
+        # Avoid interpreting an unfinished last week as a genuine sales decline.
+        completed = w[w['날짜']<=df['날짜'].max()]
+        if len(completed)>=2:
+            curr=completed.iloc[-1][measure];prev=completed.iloc[-2][measure]
+            if pd.notna(curr) and pd.notna(prev) and prev>0:
+                pct=(curr-prev)/prev*100
+                trendtext=f'최근 완료 주 {"매출" if has_revenue else "판매량"}은 직전 완료 주 대비 {abs(pct):.1f}% {"증가" if pct>=0 else "감소"}했습니다. 변화가 일시적인지 다음 주에도 확인해 보세요.'
+            else:trendtext='완료된 주의 자료가 충분하지 않습니다. 추세를 보려면 여러 주의 기록을 확보해 보세요.'
+        else:trendtext='주간 흐름을 비교하려면 완료된 2주 이상의 판매 기록이 필요합니다.'
+        with ins[0]:st.markdown(f'<div class="insight-card blue"><h4>📈 최근 매출 흐름</h4><p>{html.escape(trendtext)}</p></div>',unsafe_allow_html=True)
+        valid_days=wd.dropna(subset=[avgcol])
+        if not valid_days.empty:
+            dayname=html.escape(str(valid_days.sort_values(avgcol,ascending=False).iloc[0]['요일']))
+            weekdaytext=f'{dayname}요일의 평균 {"매출" if has_revenue else "판매량"}이 가장 높습니다. 해당 요일의 준비 수량과 근무 인력을 점검해 보세요.'
+        else:weekdaytext='요일별 차이를 파악하려면 날짜별 판매 기록이 필요합니다.'
+        with ins[1]:st.markdown(f'<div class="insight-card pink"><h4>📅 집중 준비 요일</h4><p>{html.escape(weekdaytext)}</p></div>',unsafe_allow_html=True)
+        if not best.empty:
+            first=best.iloc[0]
+            toptext=f'{first["메뉴명"]}이(가) {int(first["판매수량"]):,}개로 판매량 1위입니다. 이 메뉴의 재료 재고를 우선 확인해 보세요.'
+        else:toptext='데이터를 불러오면 인기 메뉴와 운영 참고 사항이 나타납니다.'
+        with ins[2]:st.markdown(f'<div class="insight-card"><h4>🍽️ 인기 메뉴 관리</h4><p>{html.escape(toptext)}</p></div>',unsafe_allow_html=True)
+        st.caption('운영 코멘트는 현재 데이터를 바탕으로 한 참고 정보입니다. 재고, 휴무일, 품절 여부 등을 함께 검토해 결정하세요.')
         stats=st.session_state.quality
         with st.expander('데이터 전처리 확인'):
             st.write(f"원본 {stats['원본행']:,}건 중 {stats['유효행']:,}건 분석에 사용 · 날짜/메뉴/수량 오류 등으로 {stats['제외행']:,}건 제외 · 수량 복원 {stats['수량복원행']:,}건")
@@ -262,10 +359,17 @@ elif st.session_state.page=='🍽️ 메뉴 분석':
         options=['판매수량','매출액'] if df['매출액'].notna().any() else ['판매수량']
         mode=st.segmented_control('비교 기준',options,default=options[0]) or options[0]
         top=x.sort_values(mode,ascending=False).head(10)
-        fig=px.bar(top.iloc[::-1],x=mode,y='메뉴명',orientation='h',color_discrete_sequence=[PURPLE],text=mode)
-        fig.update_traces(textposition='outside')
-        fig.update_layout(height=420,margin=dict(l=8,r=100,t=22,b=10),plot_bgcolor='#FFF',paper_bgcolor='#FFF',yaxis_title='')
-        st.plotly_chart(fig,use_container_width=True)
+        st.markdown('### 🏆 메뉴별 '+('판매량' if mode=='판매수량' else '매출액')+' 순위 TOP 10')
+        max_val=float(top[mode].max()) if not top.empty else 1
+        max_val=max(max_val,1)
+        shades=['#EA4D9D','#8155D5','#9168DB','#9F7CE1','#B398EA','#C0A7EE','#CEB8F2','#D8C8F6','#E2D7F9','#EAE3FC']
+        rank_rows=[]
+        for pos,(_,item) in enumerate(top.iterrows(),1):
+            label=html.escape(str(item['메뉴명']),quote=True)
+            val=float(item[mode]);width=max(2,100*val/max_val)
+            pretty=f'{val:,.0f}'+('개' if mode=='판매수량' else '')
+            rank_rows.append(f'<div class="rank-row"><span class="rank-badge {"best" if pos==1 else ""}">{"★" if pos==1 else pos}</span><span class="rank-name" title="{label}">{label}</span><span class="rank-bar-track"><span class="rank-bar-fill" style="display:block;width:{width:.2f}%;background:{shades[pos-1]}"></span></span><span class="rank-number">{pretty}</span></div>')
+        st.markdown('<div class="rank-card"><div class="rank-sub">1위 핑크 강조 · 나머지 보라색 그라데이션</div>'+''.join(rank_rows)+'</div>',unsafe_allow_html=True)
         st.dataframe(x.rename(columns={'메뉴명':'메뉴','매출액':'매출액 (원본 단위)'}),use_container_width=True,hide_index=True)
         st.caption('판매량 기준 TOP 5와 매출액 기준 TOP 5는 다를 수 있습니다. 음식을 준비할 때는 판매량을, 매출 기여도를 볼 때는 매출액을 참고하세요.')
 
@@ -298,7 +402,8 @@ elif st.session_state.page=='✨ AI 수요 예측':
             c2.metric('전체 추천 준비 수량',f"{today['추천준비량'].sum():,}개")
             c3.metric('적용한 준비 여유율',f'{reserve}%')
             if len(today)>0:
-                fig=px.bar(today.head(15).iloc[::-1],x='예상판매량',y='메뉴명',orientation='h',color_discrete_sequence=[PURPLE],text='예상판매량')
+                fig=px.bar(today.head(15).iloc[::-1],x='예상판매량',y='메뉴명',orientation='h',text='예상판매량')
+                fig.update_traces(marker_color=['#C5B0F3' if i % 2 else '#9DCDF6' for i in range(len(today.head(15)))])
                 fig.update_layout(height=max(250,min(630,105+29*len(today))),margin=dict(l=8,r=60,t=15,b=10),plot_bgcolor='#FFF',paper_bgcolor='#FFF',yaxis_title='')
                 st.plotly_chart(fig,use_container_width=True)
             st.dataframe(preds,hide_index=True,use_container_width=True)
@@ -344,4 +449,4 @@ else:
     st.link_button('Restaurant Sales – Dirty Data for Cleaning Training',SOURCE_URL)
     st.caption('해당 데이터셋은 데이터 정제 훈련용 자료입니다. 실제 삼계탕 가게의 데이터와 혼합하지 않고, 두 데이터는 각각 별도로 분석합니다.')
 
-st.caption('메뉴인사이트 · 과제용 분석·예측 도구 | 모든 예측에는 불확실성이 있습니다. 매장 자료 업로드 전 개인정보 및 고객 식별 정보를 제외하세요.')
+st.caption('메뉴인사이트 | 예측 결과는 참고용입니다. 매장 자료 업로드 전 개인정보와 고객 식별 정보는 제외해 주세요.')
